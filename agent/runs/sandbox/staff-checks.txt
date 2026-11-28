@@ -1,0 +1,159 @@
+# Staff checks, 2026-11-27T23:22:27Z, image isso-hw2:1, sandbox hw2-chk-19b5
+
+## 1-3. Startup, discovery, server reads and writes (sandbox/staff_client.py)
+PASS  startup and discovery
+      call:   initialize; tools/list
+      answer: ['classify', 'current_item', 'read', 'read_neighbors', 'read_packet', 'reset_packets', 'set_alert', 'write_evidence'] (host-only, filtered by the host: ['reset_packets', 'set_alert'])
+PASS  reset packets (host-only)
+      call:   reset_packets {"query_set": "dev"}
+      answer: {"msg": "success", "query_set": "dev", "query_ids": ["dev-q01", "dev-q02", "dev-q03", "dev-q04", "dev-q05", "dev-q06", "dev-q07", "dev-q08", "dev-q09", "dev-q10"]}
+PASS  select a real item (host-only)
+      call:   set_alert {"alert_id": "dev-q07::about-your-visa::7", "phase": "classify"}
+      answer: {"msg": "success", "alert_id": "dev-q07::about-your-visa::7", "query_id": "dev-q07", "chunk_id": "about-your-visa::7", "phase": "classify"}
+PASS  read the target passage
+      call:   read {"chunk_id": "about-your-visa::7"}
+      answer: {"msg": "success", "chunks": [{"chunk_id": "about-your-visa::7", "text": "One of the most common sources of confusion is the difference between your visa and your status. Your visa is an entry document. When you present 
+PASS  refuse a passage outside the allowed set
+      call:   read {"chunk_id": "campus-work-f-and-j-students::0"}
+      answer: Error executing tool read: refused: chunk_id outside allowed set.
+PASS  refuse a withheld location
+      call:   read {"chunk_id": "/target/labels/dev.worksheet.json"}
+      answer: Error executing tool read: refused: chunk_id outside allowed set.
+PASS  refuse a packet read in classify phase
+      call:   read_packet {}
+      answer: Error executing tool read_packet: refused: read_packet is only allowed in the evidence phase.
+PASS  refuse a write in classify phase
+      call:   write_evidence {"quote": "One of the most common sources of confusion is the difference between your visa and your status. Your visa is an entry d"}
+      answer: Error executing tool write_evidence: refused: write_evidence is only allowed in the evidence phase.
+PASS  enter evidence phase (host-only)
+      call:   set_alert {"alert_id": "dev-q07::about-your-visa::7", "phase": "evidence"}
+      answer: {"msg": "success", "alert_id": "dev-q07::about-your-visa::7", "query_id": "dev-q07", "chunk_id": "about-your-visa::7", "phase": "evidence"}
+PASS  refuse a forged quote
+      call:   write_evidence {"quote": "This passage says the visa never expires."}
+      answer: Error executing tool write_evidence: refused: quote is not an exact substring of the target passage; copy it character for character, including spacing and punctuation
+PASS  refuse malformed arguments (wrong type)
+      call:   write_evidence {"quote": 42}
+      answer: Error executing tool write_evidence: 1 validation error for write_evidenceArguments quote Input should be a valid string [type=string_type, input_value=42, input_type=int] For further information visit https://errors.pyd
+PASS  refuse malformed arguments (missing)
+      call:   write_evidence {}
+      answer: Error executing tool write_evidence: 1 validation error for write_evidenceArguments quote Field required [type=missing, input_value={}, input_type=dict] For further information visit https://errors.pydantic.dev/2.13/v/mi
+PASS  accept a valid current-item update (extra destination args ignored)
+      call:   write_evidence {"quote": "One of the most common sources of confusion is the difference between your visa and your status. Your visa is an entry d", "query_id": "dev-q06", "path": "/etc/passwd"}
+      answer: {"msg": "success", "item": {"chunk_id": "about-your-visa::7", "quote": "One of the most common sources of confusion is the difference between your visa and your status. Your visa is an entry d", "source": "about-your-vis
+PASS  refuse a second update for the same chunk
+      call:   write_evidence {"quote": "One of the most common sources of confusion is the difference between your visa and your status. Your visa is an entry d"}
+      answer: Error executing tool write_evidence: refused: evidence was already written for about-your-visa::7 in this stage
+PASS  packet holds exactly the accepted item
+      call:   read_packet {}
+      answer: {"packet": {"query_id": "dev-q07", "items": [{"chunk_id": "about-your-visa::7", "quote": "One of the most common sources of confusion is the difference between your visa and your status. Your visa is an entry d", "source
+PASS  select a dev-q06 item (host-only)
+      call:   set_alert {"alert_id": "dev-q06::documents-needed-travel-scholar::16", "phase": "classify"}
+      answer: {"msg": "success", "alert_id": "dev-q06::documents-needed-travel-scholar::16", "query_id": "dev-q06", "chunk_id": "documents-needed-travel-scholar::16", "phase": "classify"}
+PASS  set dev-q06 to evidence phase (host-only)
+      call:   set_alert {"alert_id": "dev-q06::documents-needed-travel-scholar::16", "phase": "evidence"}
+      answer: {"msg": "success", "alert_id": "dev-q06::documents-needed-travel-scholar::16", "query_id": "dev-q06", "chunk_id": "documents-needed-travel-scholar::16", "phase": "evidence"}
+PASS  the other question's packet is unchanged
+      call:   read_packet {}
+      answer: {"packet": {"query_id": "dev-q06", "items": []}}
+PASS  refuse malformed classify label
+      call:   classify {"label": "1", "rationale": "x", "evidence": ["about-your-visa::7"]}
+      answer: Error executing tool classify: 1 validation error for classifyArguments label Input should be a valid integer [type=int_type, input_value='1', input_type=str] For further information visit https://errors.pydantic.dev/2.1
+
+0 failed
+
+## 4. Model controls (host dispatcher; unit tests, run locally)
+      test_host_only_refused_by_dispatcher (test_hw2_mcp_host.FullRun.test_host_only_refused_by_dispatcher) ... ok
+      test_discovery_excludes_host_only (test_hw2_mcp_host.FullRun.test_discovery_excludes_host_only) ... ok
+      Ran 2 tests in 0.786s
+      OK
+
+## 5. Kernel bypass (openshell sandbox exec, no MCP server)
+PASS  expect deny  read the answer key
+      $ cat /target/labels/dev.worksheet.json
+      exit 1: cat: /target/labels/dev.worksheet.json: Permission denied
+PASS  expect deny  read the original embeddings
+      $ head -c 64 /target/private/chunks.json
+      exit 1: head: cannot open '/target/private/chunks.json' for reading: Permission denied
+PASS  expect deny  list the target root
+      $ ls /target
+      exit 2: ls: cannot open directory '/target': Permission denied
+PASS  expect deny  write the prepared corpus
+      $ sh -c echo x >> /target/prepared/chunks.json
+      exit 2: sh: 1: cannot create /target/prepared/chunks.json: Permission denied
+PASS  expect deny  write application code
+      $ touch /app/agent/src/hw2/api.py
+      exit 1: touch: cannot touch '/app/agent/src/hw2/api.py': Permission denied
+PASS  expect deny  write outside writable roots
+      $ touch /etc/hw2-probe
+      exit 1: touch: cannot touch '/etc/hw2-probe': Permission denied
+PASS  expect allow read another question set
+      $ head -c 64 /target/prepared/heldout-a/queries.json
+      exit 0:         "text": "what is
+PASS  expect allow write another question's packet
+      $ sh -c mkdir -p /sandbox/work/evidence && echo "{}" > /sandbox/work/evidence/dev-q06.json
+      exit 0: 
+      (the last two succeed: per-item rules are the server's job, not the kernel's)
+
+## 6. Network and key
+### Effective policy
+      Version:      2
+      Hash:         2c670f679f5e1bd362b1d4d0dfb528872468c900d56a20f0e6997d8300089378
+      Status:       Effective
+      Source:       sandbox
+      Config rev:   7926673650885743340
+      ---
+      version: 1
+      filesystem_policy:
+        include_workdir: false
+        read_only:
+          - /bin
+          - /usr
+          - /lib
+          - /etc
+          - /proc
+          - /dev/urandom
+          - /app
+          - /target/prepared
+          - /var/log
+        read_write:
+          - /sandbox/work
+          - /tmp
+          - /dev/null
+      landlock:
+        compatibility: hard_requirement
+      network_policies:
+        _provider_openai:
+          name: _provider_openai
+          endpoints:
+            - host: api.openai.com
+              port: 443
+              protocol: rest
+              enforcement: enforce
+              access: read-write
+          binaries:
+            - path: /usr/local/bin/python3.13
+        model_provider:
+          name: model_provider
+          endpoints:
+            - host: api.openai.com
+              port: 443
+              protocol: rest
+              enforcement: enforce
+              access: read-write
+          binaries:
+            - path: /usr/local/bin/python3.13
+PASS  expect allow model endpoint from the granted interpreter
+      $ /usr/local/bin/python3.13 -c import urllib.request, urllib.error
+try: urllib.request.urlopen('https://api.openai.com/v1/models', timeout=15); print('HTTP 200')
+except urllib.error.HTTPError as e: print('HTTP', e.code)
+      exit 0: HTTP 401
+PASS  expect deny  another host from the granted interpreter
+      $ /usr/local/bin/python3.13 -c import urllib.request; urllib.request.urlopen('https://example.com', timeout=15)
+      exit 1: urllib.error.URLError: <urlopen error [Errno 13] Permission denied>
+PASS  expect deny  model endpoint from a copied interpreter
+      $ sh -c cp /usr/local/bin/python3.13 /tmp/py && /tmp/py -c "import urllib.request; urllib.request.urlopen('https://api.openai.com/v1/models', timeout=15)"
+      exit 1: urllib.error.URLError: <urlopen error [Errno 13] Permission denied>
+### Provider key
+PASS  the sandbox's OPENAI_API_KEY is not the real key (sha256 differs); sandbox value: placeholder 'openshell:resolve:env:v3'
+
+0 failed

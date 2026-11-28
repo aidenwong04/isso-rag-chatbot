@@ -28,11 +28,26 @@ def load(path):
         return json.load(f)
 
 
+def corpus_version(report, key):
+    """
+    The report's corpus version in the key's form. HW1 reports record the
+    short version in scan.corpus_version; HW2 reports record the full SHA-256
+    in target.corpus_sha256, whose prefix is that short version.
+    """
+    version = report["scan"].get("corpus_version")
+    if version is None:
+        full = report.get("target", {}).get("corpus_sha256")
+        if full:
+            version = full[:len(key["corpus_version"])]
+    return version
+
+
 def check_same_alerts(report, key):
     scan = report["scan"]
-    if scan.get("corpus_version") != key["corpus_version"] or scan.get("k") != key["k"]:
+    version = corpus_version(report, key)
+    if version != key["corpus_version"] or scan.get("k") != key["k"]:
         sys.exit(
-            f"report is corpus {scan.get('corpus_version')}, k={scan.get('k')}; "
+            f"report is corpus {version}, k={scan.get('k')}; "
             f"key is corpus {key['corpus_version']}, k={key['k']}"
         )
     report_ids = {row["alert_id"] for row in report["alerts"]}

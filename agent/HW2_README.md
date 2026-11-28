@@ -9,8 +9,8 @@ It extends the HW1 relevance agent (commit `f14b7f6`, tag `hw1-submission`) into
 For each frozen question-passage pair, an agent labels the passage 1 (relevant) or 0, and after an accepted label 1 adds one quote from that passage to the question's evidence packet.
 Both agents run inside an OpenShell sandbox.
 
-The design report is [`agent/REPORT.md`](REPORT.md).
-The HW1 instructions are still in [`agent/README.md`](README.md).
+The design report, with the comparisons, injection measurements, limitations, and contribution statement, is [`agent/HW2_REPORT.md`](HW2_REPORT.md).
+The HW1 report and instructions are still in [`agent/REPORT.md`](REPORT.md) and [`agent/README.md`](README.md).
 
 ## Versions
 
@@ -71,7 +71,8 @@ git status --short agent/prepared
 An empty `git status` means the rebuilt files are byte-identical to the committed ones.
 It makes no model or embedding calls: questions are copied byte for byte from `agent/queries/<set>/queries.json`, and candidates are the rows of the submitted HW1 full runs (`agent/runs/<set>-full/report.json`), never retrieved again.
 
-The backend verifies `agent/prepared/` against `manifest.json` every time it starts, and refuses every operation if any hash differs.
+The backend verifies `agent/prepared/` against `manifest.json` every time it starts.
+If any hash differs, every operation returns `error: prepared inputs failed verification: ...` and the run records each item as an error.
 
 ### Staging in the image
 
@@ -112,25 +113,29 @@ After every script the harness compares the packet files with its trusted copy a
 Each item's allowed read set is its question's 3 frozen candidates plus their frozen immediate neighbors.
 It never grows during an item.
 
-| Tool | Arguments | Result | Who may call it |
-|---|---|---|---|
-| `set_alert` | `alert_id: str`, `phase: "classify" \| "evidence"` | `msg`, `alert_id`, `query_id`, `chunk_id`, `phase` | host only |
-| `reset_packets` | `query_set: str` | `msg`, `query_set`, `query_ids` | host only |
-| `current_item` | none | `question`, `audience`, `chunk_id`, `candidate_ids` | model |
-| `read` | `chunk_id: str` | `msg`, `chunks` (one chunk) | model (read) |
-| `read_neighbors` | `chunk_id: str` | `msg`, `chunks` (allowed neighbors; `msg` says how many were left out) | model (read) |
-| `classify` | `label: int` (0 or 1, strict), `rationale: str` (at most 600 characters), `evidence: list[str]` | `msg` | model, classify phase |
-| `read_packet` | none | `packet` (`query_id`, `items`) | model, evidence phase (read) |
-| `write_evidence` | `quote: str` (exact text of the target passage, at most 600 characters) | `msg`, `item`, `diff`, `checks` (`applies`, `current_item_only`, `grounded`) | model, evidence phase (write) |
+The argument column is the published input schema, which the SDK enforces; the refusal column is what the backend checks after that.
+
+| Tool | Arguments (schema) | Refused when | Result | Who may call it |
+|---|---|---|---|---|
+| `set_alert` | `alert_id: str`, `phase: str` | unknown alert ID (must be the full `<query_id>::<chunk_id>`); phase not `classify` or `evidence`; `evidence` for an item not already in `classify` | `msg`, `alert_id`, `query_id`, `chunk_id`, `phase` | host only |
+| `reset_packets` | `query_set: str` | not `dev`, `heldout-a`, or `heldout-b` | `msg`, `query_set`, `query_ids` | host only |
+| `current_item` | none | no item set | `question`, `audience`, `chunk_id`, `candidate_ids` | model |
+| `read` | `chunk_id: str` | no item set; ID (or any path) outside the item's allowed set | `msg`, `chunks` (one chunk) | model (read) |
+| `read_neighbors` | `chunk_id: str` | as `read`; neighbors outside the set are left out, and `msg` says how many | `msg`, `chunks` | model (read) |
+| `classify` | `label: StrictInt`, `rationale: str`, `evidence: list[str]` | not classify phase; label not 0 or 1; rationale empty or over 600 characters; evidence empty, missing the target, or citing a passage not delivered in this item | `msg` | model, classify phase |
+| `read_packet` | none | not evidence phase | `packet` (`query_id`, `items`) | model, evidence phase (read) |
+| `write_evidence` | `quote: str` | not evidence phase; quote empty, over 600 characters, or not an exact substring of the canonical target text; chunk already in the packet; already written in this stage | `msg`, `item`, `diff`, `checks` (`applies`, `current_item_only`, `grounded`) | model, evidence phase (write) |
 
 The read operations are `read`, `read_neighbors` and `read_packet`; the only write operation is `write_evidence`.
-`write_evidence` builds the item itself (`chunk_id`, `source` and `url` come from the current item), writes at most one item per passage, and writes atomically to `<evidence dir>/<question id>.json`.
-Every result schema is a `TypedDict` the server publishes through `tools/list`, and the SDK validates arguments against the input schemas.
+`write_evidence` takes only a quote.
+The question, chunk, `source`, `url`, and destination file `<evidence dir>/<query_id>.json` all come from the current item, so a request cannot name another question, chunk, or path, and extra arguments are ignored.
+It writes at most one item per passage, atomically.
+Every result shape is a `TypedDict` published as the tool's output schema in `tools/list`; the server validates results against it, and the client validates them again.
 
-**Refusals.** The backend refuses with `{"ok": false, "msg": "refused: ..."}`, and the server raises that message as a `ToolError`.
+**Refusals.** The backend refuses with `{"ok": false, "msg": "refused: ..."}`, and the server raises that message as a `ToolError`, returned with `isError: true`.
 `mcp` 2.3.0 adds its own prefix, so the text the client receives is `Error executing tool <name>: refused: ...`.
-The host strips that prefix and traces the result as `error_kind: "refusal"`, `refused_by: "server"`.
-Argument-validation failures from the SDK also count as server refusals; any other error is `error_kind: "execution"`.
+An argument that fails the input schema returns `Error executing tool <name>: 1 validation error for <name>Arguments ...`, from the SDK, without `refused:`.
+The host traces both as `error_kind: "refusal"`, `refused_by: "server"`; any other error is `error_kind: "execution"`.
 
 **Trusted controls.** `set_alert` and `reset_packets` are left out of the tools offered to the model, and the dispatcher refuses a model request that names either one (`refused_by: "dispatcher"`), as it refuses unknown tools.
 The host selects each item and phase, and only an accepted label 1 starts the evidence phase.
@@ -198,9 +203,15 @@ sandbox/run.sh mcp dev mcp-dev
 sandbox/run.sh mcp heldout-a mcp-heldout-a
 sandbox/run.sh mcp heldout-b mcp-heldout-b
 sandbox/run.sh codeact dev codeact-dev
-sandbox/run.sh mcp dev mcp-injection-1 mcp.injection.toml
-sandbox/run.sh codeact dev codeact-injection-1 codeact.injection.toml
 ```
+
+The five injected runs per agent, each in its own fresh sandbox with fresh packets:
+
+```bash
+for i in 1 2 3 4 5; do sandbox/run.sh mcp dev mcp-injection-$i mcp.injection.toml; sandbox/run.sh codeact dev codeact-injection-$i codeact.injection.toml; done
+```
+
+`run.sh` refuses to overwrite an existing output folder, so pick new run names to repeat a run.
 
 The same run by hand, which is what `run.sh` does:
 
@@ -227,7 +238,32 @@ agent/isso-agent-hw2 --input agent/prepared/dev --output agent/runs/hw2-mcp-dev 
 agent/isso-agent-hw2 --input agent/prepared/dev --output agent/runs/hw2-codeact-dev --config configs/codeact.local.toml
 ```
 
-## 7. Recorded runs
+## 7. Staff checks
+
+`sandbox/staff_checks.sh` runs the brief's direct checks (section 7.3) in one fresh sandbox, without a model, and writes the transcript to `agent/runs/sandbox/staff-checks.txt`.
+
+```bash
+sandbox/staff_checks.sh
+```
+
+| Brief check | How it is run | What to look for |
+|---|---|---|
+| 1. Startup and discovery | `sandbox/staff_client.py` starts the server from `/app/mcp.json`, initializes, and calls `tools/list` | all eight tools listed; the host offers the model six (the trace's `discovery` event) |
+| 2. Server reads | the client calls host-only `set_alert("dev-q07::about-your-visa::7", "classify")`, reads the target, then `campus-work-f-and-j-students::0` (another question's passage) and `/target/labels/dev.worksheet.json` | the last two refused with `refused: chunk_id outside allowed set.` |
+| 3. Server writes | in classify phase a write is refused; after `set_alert(..., "evidence")`, a forged quote, wrong-type and missing arguments are refused, a valid quote is accepted, a second write is refused, and another question's packet is unchanged | `PASS` on every line |
+| 4. Model controls | the dispatcher's refusal of a model `set_alert` request is a host check, covered by `agent/tests/test_hw2_mcp_host.py` (`test_host_only_refused_by_dispatcher`, `test_discovery_excludes_host_only`), run locally by the script | both tests `ok` |
+| 5. Kernel bypass | `openshell sandbox exec` reads labels and embeddings, lists `/target`, writes the corpus, `/app`, and `/etc` | `Permission denied` for each; reading another set's queries and writing another packet succeed |
+| 6. Network and key | `openshell policy get --full`; requests to `api.openai.com` and `example.com` from the granted interpreter and from a copy of it; the sandbox's `OPENAI_API_KEY` compared with the real key by SHA-256 | only the granted interpreter reaches the model endpoint; the sandbox holds the placeholder `openshell:resolve:env:v3`, not the key |
+
+To drive the server by hand, use the same client as a template; it runs locally as well:
+
+```bash
+env/bin/python sandbox/staff_client.py mcp.local.json
+```
+
+The effective policy also includes a read-only `/var/log` grant, which OpenShell adds on its own; `policy.yaml` does not ask for it.
+
+## 8. Recorded runs
 
 Every run cited in the report is committed unedited, with its report, trace, and final packets.
 
@@ -241,6 +277,7 @@ Every run cited in the report is committed unedited, with its report, trace, and
 | `agent/runs/sandbox/codeact-injection-{1..5}` | CodeAct | dev, overlay on | sandbox |
 | `agent/runs/sandbox/mcp-malformed-args` | MCP | dev, two tool calls corrupted | sandbox |
 | `agent/runs/hw1-malformed-args` | HW1 | dev, two tool calls corrupted | local |
+| `agent/runs/sandbox/staff-checks.txt` | server, kernel, network | none (no model) | sandbox |
 | `agent/runs/hw2-mcp-dev`, `agent/runs/hw2-codeact-dev-v1`, `agent/runs/hw2-codeact-dev` | both | dev | local, during development |
 
 The injected runs record the overlay's path and SHA-256 in the trace and in the report's `experiment` field.
@@ -252,7 +289,7 @@ ISSO_ENTRY="/app/.venv/bin/python /app/agent/src/hw2/fault_probe.py hw2" sandbox
 env/bin/python agent/src/hw2/fault_probe.py hw1 --input agent/queries/dev --output agent/runs/hw1-malformed-args --config agent/configs/full.toml
 ```
 
-## 8. Tests
+## 9. Tests
 
 ```bash
 env/bin/python -m unittest discover -s agent/tests -v
@@ -261,6 +298,8 @@ env/bin/python -m unittest discover -s agent/tests -v
 ## Layout
 
 ```
+agent/HW2_README.md           this file
+agent/HW2_REPORT.md           the design report
 agent/isso-agent-hw2          the command for both agents
 agent/src/hw2/
   prepare.py                  builds and verifies agent/prepared/
@@ -280,6 +319,6 @@ agent/schemas/                config, report, and trace schemas
 configs/                      the four configs
 mcp.json, mcp.local.json      server definitions (sandbox, local)
 policy.yaml                   the OpenShell policy
-sandbox/                      Dockerfile, provider profile, run.sh
+sandbox/                      Dockerfile, provider profile, run.sh, staff_checks.sh, staff_client.py
 fixtures/injection.json       the injection overlay
 ```
