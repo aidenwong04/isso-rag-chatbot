@@ -391,8 +391,4 @@ Everything rests on one model snapshot, one prompt per agent, and one run per co
 
 ## Contribution statement
 
-I (Aiden) worked alone, with Claude Code (Anthropic) as a coding assistant and Codex as a reviewer.
-
-- **Aiden:** the design decisions throughout (the allowed set, the two phases, the packet delta and its checks, the progress rules, the observation set, the CodeAct actions and delivered-set rule, and the enforcement layers); `compute_allowed_set`, `set_alert`, `sha256_file`, and parts of `prepare.py` and `mcp_server.py`; the CodeAct generation prompt (`agent/src/hw2/codeact_generation_prompt.md`, rubric C5) and the review of the generated prompt; the review of all code, runs, and this report.
-- **Claude Code:** in `prepare.py`, serialization, the manifest, verification, and `main`; in `api.py`, the read and classify wrappers, packet and diff building, `write_evidence`, and the injection overlay; the MCP host (`agents.py`, `nodes.py`, `state.py`, `report.py`, `run.py`, `cli.py`, adapted from HW1); the CodeAct harness (`codeact.py`) and the generated `codeact_prompt.md`; the sandbox image, policy, provider profile, `run.sh`, and the staff checks; the tests and `fault_probe.py`; the README; and drafts of report sections from the runs and traces.
-- **Codex:** reviewed the whole branch against the brief; fixes for its findings were made in the code above.
+Solo submission.

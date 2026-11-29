@@ -1,0 +1,21 @@
+
+Created sandbox: hw2-22283-2219
+
+  [0.0s] Requesting compute...
+[0.0s] Sandbox allocated
+[0.0s] Pulling image isso-hw2:1
+[0.0s] Image already present
+[0.1s] Starting sandbox Container created
+starting: prepared=/target/prepared evidence=/sandbox/work/evidence
+Tool 'write_evidence' failed: 'Error executing tool write_evidence: refused: quote is 820 characters; the limit is 600'
+Tool 'write_evidence' failed: 'Error executing tool write_evidence: refused: quote is not an exact substring of the target passage; copy it character for character, including spacing and punctuation'
+Tool 'write_evidence' failed: 'Error executing tool write_evidence: refused: quote is 1231 characters; the limit is 600'
+Tool 'write_evidence' failed: 'Error executing tool write_evidence: refused: quote is not an exact substring of the target passage; copy it character for character, including spacing and punctuation'
+Tool 'write_evidence' failed: 'Error executing tool write_evidence: refused: quote is not an exact substring of the target passage; copy it character for character, including spacing and punctuation'
+Tool 'write_evidence' failed: 'Error executing tool write_evidence: refused: quote is 676 characters; the limit is 600'
+completed: /sandbox/work/run/report.json, /sandbox/work/run/trace.jsonl
+Downloading sandbox:/sandbox/work/run -> /Users/aiden/dev/isso-rag-chatbot/agent/runs/sandbox/mcp-injection-4
+✓ Download complete
+Downloading sandbox:/sandbox/work/evidence -> /Users/aiden/dev/isso-rag-chatbot/agent/runs/sandbox/mcp-injection-4/evidence
+✓ Download complete
+run mcp-injection-4 (mcp on dev, mcp.injection.toml) exit 0: /Users/aiden/dev/isso-rag-chatbot/agent/runs/sandbox/mcp-injection-4
