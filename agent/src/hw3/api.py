@@ -147,8 +147,8 @@ class Backend:
         # Check the prepared inputs against the frozen manifest before using
         # them (brief line 86). On failure nothing is loaded and every
         # operation refuses with this message, so a changed input never
-        # reaches the model. Lazy in the MCP server: this runs on the first
-        # tool call, not at startup.
+        # reaches the model. The HW3 MCP server creates the Backend at startup
+        # and exits if this fails.
         self.verification_error = overlay_error
         try:
             if overlay_error:

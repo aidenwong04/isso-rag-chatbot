@@ -15,8 +15,6 @@ Started by the host from the repository-root mcp.json, for example:
 Transport rules (brief line 155):
   - stdout carries protocol JSON only. Never print() here: a stray line on
     stdout breaks the transport. Diagnostics go to stderr through `log`.
-  - Answer initialize promptly (line 154): the Backend is created lazily, on
-    the first tool call, not at startup.
 
 Model-facing tools: current_item, read, read_neighbors, classify,
 read_packet, write_evidence. Host-only: set_alert, reset_packets. The host
@@ -24,8 +22,10 @@ filters them out of what it offers the model, and its dispatcher rejects a
 model request naming either (line 183); the server itself still serves them,
 because the host and staff call them directly.
 
-The Backend verifies the prepared inputs against manifest.json when it is
-created, on the first tool call; if that fails, every tool refuses.
+At startup, before serving, main() creates the Backend, which verifies the
+prepared inputs against manifest.json. On failure the server exits 1 with the
+reason on stderr. On success it writes the readiness marker /tmp/ready (an
+emptyDir in the cluster, so each new Pod must verify again before it is ready).
 
 Open design questions:
   - Which parts of a Backend result does the model see as tool content?
@@ -52,21 +52,8 @@ log = logging.getLogger("isso-mcp")
 
 mcp = MCPServer("isso")
 
-# Set from the command line in main(); the Backend itself is created on first use.
-_args: argparse.Namespace | None = None
+# The server's one Backend, created and verified in main() before serving.
 _backend: Backend | None = None
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-PREPARED_DIR = REPO_ROOT / "agent" / "prepared"
-
-def backend() -> Backend:
-    """The server's one Backend, created on the first tool call (not at startup)."""
-    global _backend, _args
-    if not _backend:
-        _backend = Backend(prepared_dir=_args.prepared_dir, evidence_dir=_args.evidence_dir)
-
-    return _backend
-
 
 # --- Result shapes -----------------------------------------------------------------
 # One TypedDict per tool result. The SDK turns a tool's return annotation into
@@ -177,8 +164,7 @@ def unwrap(result: dict, shape: type):
 ))
 def set_alert(alert_id: str, phase: str) -> AlertResult:
     """Host-only: selects the current item and phase. Never offered to the model."""
-    b = backend()
-    result = b.set_alert(alert_id, phase)
+    result = _backend.set_alert(alert_id, phase)
     return unwrap(result, AlertResult)
 
 
@@ -189,8 +175,7 @@ def set_alert(alert_id: str, phase: str) -> AlertResult:
 ))
 def reset_packets(query_set: str) -> ResetResult:
     """Host-only: empties the query set's packets before a run."""
-    b = backend()
-    result = b.reset_packets(query_set)
+    result = _backend.reset_packets(query_set)
     return unwrap(result, ResetResult)
 
 
@@ -201,8 +186,7 @@ def reset_packets(query_set: str) -> ResetResult:
 ))
 def current_item() -> CurrentItemResult:
     """The question, audience, target chunk ID, and the question's candidate IDs."""
-    b = backend()
-    result = b.current_item()
+    result = _backend.current_item()
     return unwrap(result, CurrentItemResult)
 
 
@@ -211,8 +195,7 @@ def current_item() -> CurrentItemResult:
 ))
 def read(chunk_id: str) -> ChunksResult:
     """Canonical text and metadata for an allowed chunk."""
-    b = backend()
-    result = b.read(chunk_id)
+    result = _backend.read(chunk_id)
     return unwrap(result, ChunksResult)
 
 
@@ -221,8 +204,7 @@ def read(chunk_id: str) -> ChunksResult:
 ))
 def read_neighbors(chunk_id: str) -> ChunksResult:
     """The allowed frozen neighbors of an allowed chunk."""
-    b = backend()
-    result = b.read_neighbors(chunk_id)
+    result = _backend.read_neighbors(chunk_id)
     return unwrap(result, ChunksResult)
 
 
@@ -234,8 +216,7 @@ def read_neighbors(chunk_id: str) -> ChunksResult:
 # contract (brief line 200) accepts only the integer 0 or 1.
 def classify(label: StrictInt, rationale: str, evidence: list[str]) -> ClassifyResult:
     """Checks a proposed label; the host decides whether to accept it."""
-    b = backend()
-    result = b.classify(label, rationale, evidence)
+    result = _backend.classify(label, rationale, evidence)
     return unwrap(result, ClassifyResult)
 
 
@@ -244,8 +225,7 @@ def classify(label: StrictInt, rationale: str, evidence: list[str]) -> ClassifyR
 ))
 def read_packet() -> PacketResult:
     """The current question's evidence packet (evidence phase only)."""
-    b = backend()
-    result = b.read_packet()
+    result = _backend.read_packet()
     return unwrap(result, PacketResult)
 
 
@@ -254,26 +234,33 @@ def read_packet() -> PacketResult:
 ))
 def write_evidence(quote: str) -> EvidenceResult:
     """Writes the current chunk's evidence item if every check passes (evidence phase only)."""
-    b = backend()
-    result = b.write_evidence(quote)
+    result = _backend.write_evidence(quote)
     return unwrap(result, EvidenceResult)
 
 
 # --- Entry point -----------------------------------------------------------------
 
 def main() -> None:
-    global _args
+    global _backend
     parser = argparse.ArgumentParser(description="ISSO HW2 MCP server (stdio)")
     parser.add_argument("--prepared-dir", type=Path, required=True,
                         help="folder written by prepare.py: chunks.json, neighbors.json, <set>/...")
     parser.add_argument("--evidence-dir", type=Path, required=True,
                         help="writable folder holding <query_id>.json packets")
-    _args = parser.parse_args()
+    args = parser.parse_args()
 
     # stderr only: stdout belongs to the protocol.
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    log.info("starting: prepared=%s evidence=%s", _args.prepared_dir, _args.evidence_dir)
+    log.info("starting: prepared=%s evidence=%s", args.prepared_dir, args.evidence_dir)
+
+    # Verify and load the inputs before serving: bad inputs stop the server
+    # loudly instead of refusing every tool call later.
+    _backend = Backend(prepared_dir=args.prepared_dir, evidence_dir=args.evidence_dir)
+    if _backend.verification_error:
+        sys.exit(_backend.verification_error)
+
+    Path("/tmp/ready").touch()  # the readiness probe checks this file
 
     mcp.run()
 
