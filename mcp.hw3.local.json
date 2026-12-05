@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "isso": {
+      "command": "env/bin/python",
+      "args": [
+        "agent/src/hw3/mcp_server.py",
+        "--prepared-dir", "agent/prepared",
+        "--evidence-dir", "agent/work/hw3/evidence"
+      ],
+      "env": {}
+    }
+  }
+}

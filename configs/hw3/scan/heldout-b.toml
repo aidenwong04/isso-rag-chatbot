@@ -1,0 +1,4 @@
+[scan]
+corpus_version = "f186563d6a1e"
+k = 3
+query_set = "heldout-b"

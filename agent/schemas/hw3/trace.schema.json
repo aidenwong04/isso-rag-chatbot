@@ -1,0 +1,577 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/comse6998-019/hw3-isso/trace.schema.json",
+  "title": "ISSO HW3 trace.jsonl event",
+  "description": "Validates ONE line of trace.jsonl. Every line must validate. Graders check the rules across lines. Step starts at 1 and goes up by exactly 1, and continues from the last line after a restart (invariant 2). There is exactly one terminal event, and it is the last line. A killed attempt writes no terminal event (invariant 3). Each usage_total counter equals the sum of that counter over all model_call events. The report.json budget.used_tokens equals the sum of input + output over them. A model_call call_id names one call_finished row in the ledger. A call with no call_finished row has no model_call event and no charge. Work after the last checkpoint can repeat, and the trace keeps both copies. Every report.json row has a state_change with its alert_id, alert_status and label. An alert can have more than one. Only the last one must match the row (invariant 5). The same rule holds for the evidence_update state change and the row checks. Inside an attempt, every tool_request is immediately followed by its tool_result. A kill during a tool call ends the attempt, so a resume can directly follow a tool_request (invariant 6). The first event of each attempt is resume. The first resume has attempt 1. Each later resume has the attempt before it plus 1 (invariant 7). Each attempt has at most one discovery event, because a restarted process calls tools/list again. The resume event carries attempt, checkpoint_id (null on attempt 1) and next_alert_id (null when no alert remains). The via field is mcp only, because HW3 has no CodeAct path. The refused_by field is dispatcher or server, because HW3 has no kernel layer. A separate state_change with node evidence_update carries checks and never carries alert_status or label. Every HW2 ISSO rule still holds, except as changed here. Extra fields are allowed on any event, except inside usage, usage_total, and checks.",
+  "type": "object",
+  "required": [
+    "step",
+    "ts",
+    "run_id",
+    "alert_id",
+    "kind"
+  ],
+  "properties": {
+    "step": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ts": {
+      "type": "number"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "alert_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "enum": [
+        "model_call",
+        "tool_request",
+        "tool_result",
+        "routing",
+        "state_change",
+        "terminal",
+        "discovery",
+        "resume"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "model_call"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "role",
+          "model",
+          "usage"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "usage": {
+            "$ref": "#/$defs/usage"
+          },
+          "call_id": {
+            "description": "The call_id of the matching call_finished row in the ledger.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]+$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tool_request"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "tool",
+          "args",
+          "via"
+        ],
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "object"
+          },
+          "via": {
+            "enum": [
+              "mcp"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tool_result"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "tool",
+          "ok",
+          "via"
+        ],
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "via": {
+            "enum": [
+              "mcp"
+            ]
+          },
+          "error": {
+            "type": "string",
+            "minLength": 1
+          },
+          "error_kind": {
+            "enum": [
+              "refusal",
+              "execution"
+            ]
+          },
+          "refused_by": {
+            "enum": [
+              "dispatcher",
+              "server"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "ok": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "error",
+                "error_kind"
+              ]
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "error_kind"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "refused_by"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "error_kind"
+              ],
+              "properties": {
+                "error_kind": {
+                  "const": "refusal"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "refused_by"
+              ],
+              "properties": {
+                "ok": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "error_kind"
+              ],
+              "properties": {
+                "error_kind": {
+                  "const": "execution"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "refused_by"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "refused_by"
+              ]
+            },
+            "then": {
+              "required": [
+                "error_kind"
+              ],
+              "properties": {
+                "ok": {
+                  "const": false
+                },
+                "error_kind": {
+                  "const": "refusal"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "routing"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "decision",
+          "by"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "by": {
+            "enum": [
+              "model",
+              "runtime"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "state_change"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "node"
+        ],
+        "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1
+          },
+          "alert_status": {
+            "enum": [
+              "classified",
+              "budget_exhausted",
+              "error"
+            ]
+          },
+          "label": {
+            "enum": [
+              0,
+              1,
+              null
+            ]
+          },
+          "checks": {
+            "$ref": "#/$defs/checks"
+          }
+        },
+        "dependentRequired": {
+          "alert_status": [
+            "label"
+          ],
+          "label": [
+            "alert_status"
+          ]
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "alert_status"
+              ]
+            },
+            "then": {
+              "properties": {
+                "alert_id": {
+                  "$ref": "#/$defs/id"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "alert_status"
+              ],
+              "properties": {
+                "alert_status": {
+                  "const": "classified"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "label": {
+                  "enum": [
+                    0,
+                    1
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "alert_status"
+              ],
+              "properties": {
+                "alert_status": {
+                  "enum": [
+                    "budget_exhausted",
+                    "error"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "label": {
+                  "const": null
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "node": {
+                  "const": "evidence_update"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "checks"
+              ],
+              "properties": {
+                "alert_id": {
+                  "$ref": "#/$defs/id"
+                }
+              },
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "alert_status"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "label"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "terminal"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "status",
+          "usage_total"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "usage_total": {
+            "$ref": "#/$defs/usage"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "discovery"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "server",
+          "tools"
+        ],
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "resume"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "attempt",
+          "checkpoint_id",
+          "next_alert_id"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_alert_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "usage": {
+      "description": "Provider-reported counters. input and output are required; cache counters are optional and recorded only when reported.",
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "properties": {
+        "input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_write": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "checks": {
+      "type": "object",
+      "required": [
+        "applies",
+        "current_item_only",
+        "grounded"
+      ],
+      "properties": {
+        "applies": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "current_item_only": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "grounded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

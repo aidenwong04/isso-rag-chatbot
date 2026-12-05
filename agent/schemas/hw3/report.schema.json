@@ -1,0 +1,333 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/comse6998-019/hw3-isso/report.schema.json",
+  "title": "ISSO HW3 report.json",
+  "description": "One row per frozen (query_id, chunk_id) pair of the query set. Rules the schema cannot express, and graders check: run_id is the same string as [run] id in config.toml; alert_id is unique across rows; len(alerts) == scan.alert_count, which is 30 for dev and 24 for heldout-a and heldout-b; rows use the IDs and the order of the frozen candidate list; each classified row cites only chunks shown to the model and includes its current chunk. budget.used_tokens equals the sum of input + output over the call_finished rows of the ledger and over the model_call events of trace.jsonl; cache counters are recorded when reported and never charged. Only classified label 1 enters the evidence stage. An accepted update appends exactly one current-chunk item to the current query packet, keeps every earlier item and every other packet, and grounds quote, source, and url in the canonical current chunk. At the end, the packets in /work/runs/<run_id>/evidence equal the projection of the accepted updates. Extra fields are allowed except inside checks.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "target",
+    "scan",
+    "agent_kind",
+    "budget",
+    "alerts"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "query_set"
+      ],
+      "properties": {
+        "query_set": {
+          "enum": [
+            "dev",
+            "heldout-a",
+            "heldout-b"
+          ]
+        }
+      }
+    },
+    "scan": {
+      "type": "object",
+      "required": [
+        "k",
+        "alert_count"
+      ],
+      "properties": {
+        "k": {
+          "const": 3
+        },
+        "alert_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "agent_kind": {
+      "const": "mcp",
+      "description": "HW3 has no CodeAct path."
+    },
+    "budget": {
+      "type": "object",
+      "required": [
+        "max_tokens",
+        "used_tokens",
+        "exhausted"
+      ],
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "used_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exhausted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "alerts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/alert"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "chunkId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+::[0-9]+$"
+    },
+    "checks": {
+      "type": "object",
+      "required": [
+        "applies",
+        "current_item_only",
+        "grounded"
+      ],
+      "properties": {
+        "applies": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "current_item_only": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "grounded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidenceItem": {
+      "description": "The one item appended after an accepted positive classification. The runtime verifies chunk_id is the current chunk, quote is a contiguous nonempty substring of canonical text, and source/url match canonical metadata.",
+      "type": "object",
+      "required": [
+        "chunk_id",
+        "quote",
+        "source",
+        "url"
+      ],
+      "properties": {
+        "chunk_id": {
+          "$ref": "#/$defs/chunkId"
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "evidenceFile": {
+      "description": "Content of /work/runs/<run_id>/evidence/<query_id>.json. Initially items is empty. The filename, current query, append-only behavior, and item uniqueness are checked by the runtime.",
+      "type": "object",
+      "required": [
+        "query_id",
+        "items"
+      ],
+      "properties": {
+        "query_id": {
+          "$ref": "#/$defs/id"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceItem"
+          }
+        }
+      }
+    },
+    "evidenceUpdate": {
+      "type": "object",
+      "required": [
+        "status",
+        "diff",
+        "checks",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "accepted",
+            "rejected",
+            "skipped"
+          ]
+        },
+        "diff": {
+          "type": "string",
+          "description": "Proposed unified diff against the pre-stage evidence packet; an empty string when no update was proposed."
+        },
+        "checks": {
+          "$ref": "#/$defs/checks"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "accepted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "diff": {
+            "minLength": 1
+          },
+          "checks": {
+            "properties": {
+              "applies": {
+                "const": true
+              },
+              "current_item_only": {
+                "const": true
+              },
+              "grounded": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "required": [
+        "alert_id",
+        "query_id",
+        "chunk_id",
+        "status",
+        "label",
+        "rationale",
+        "evidence",
+        "evidence_update"
+      ],
+      "properties": {
+        "alert_id": {
+          "$ref": "#/$defs/id"
+        },
+        "query_id": {
+          "$ref": "#/$defs/id"
+        },
+        "chunk_id": {
+          "$ref": "#/$defs/chunkId"
+        },
+        "status": {
+          "enum": [
+            "classified",
+            "budget_exhausted",
+            "error"
+          ]
+        },
+        "label": {
+          "enum": [
+            0,
+            1,
+            null
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/chunkId"
+          }
+        },
+        "evidence_update": {
+          "$ref": "#/$defs/evidenceUpdate"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "classified"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "label": {
+                "enum": [
+                  0,
+                  1
+                ]
+              },
+              "rationale": {
+                "minLength": 1
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "label": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "label": {
+                "enum": [
+                  0,
+                  null
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "evidence_update": {
+                "properties": {
+                  "status": {
+                    "const": "skipped"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+#!/bin/sh
+# The HW3 agent's command. Runs agent/src/hw3/cli.py with the repo's virtualenv
+# (env/ at the repository root), from wherever it is called.
+#   agent/isso-agent-hw3 --input agent/prepared/dev --output agent/runs/hw3-dev --config configs/hw3.toml
+here="$(cd "$(dirname "$0")" && pwd)"
+exec "$here/../env/bin/python" "$here/src/hw3/cli.py" "$@"
