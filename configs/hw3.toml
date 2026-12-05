@@ -1,7 +1,8 @@
-# The HW3 agent's starting configuration: a copy of configs/mcp.toml (HW2).
-# It still follows the HW2 config schema. The HW3 schema
-# (agent/schemas/hw3/config.schema.json) changes [model], [run], [checkpoint],
-# [postgres], and [mcp] url; the [scan] blocks to copy in are in configs/hw3/scan/.
+# The HW3 agent's local configuration, started from configs/mcp.toml (HW2).
+# It follows the interim schema agent/schemas/hw3/config.interim.schema.json.
+# The final HW3 schema (agent/schemas/hw3/config.schema.json) also needs
+# [run], [checkpoint], [postgres], and the new [model] keys; the [scan] blocks
+# to copy in are in configs/hw3/scan/.
 
 [scan]
 corpus_version = "f186563d6a1e"
@@ -23,7 +24,4 @@ classify_attempts = 3   # refused classify proposals allowed per item (extra set
 kind = "mcp"
 
 [mcp]
-config = "mcp.hw3.local.json"   # relative to the repository root
-
-[sandbox]
-policy = "policy.yaml"  # HW2 only; HW3 drops OpenShell
+url = "http://127.0.0.1:8000/mcp"   # a server started by hand; in the cluster, http://mcp:8000/mcp

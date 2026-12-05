@@ -9,10 +9,11 @@ its candidates.json (IDs) and the frozen manifest's hash and corpus version,
 the control metadata it needs (brief line 152); passages, questions, and
 packets reach it only through the server's tools.
 
-Startup, in order: validate the config against schemas/config.schema.json;
-check the input; start the server from mcp.json ([mcp] config) over stdio;
-initialize; discover its tools with tools/list; offer the model every tool
-except the host-only controls; run the graph inside the open session.
+Startup, in order: validate the config against
+schemas/hw3/config.interim.schema.json; check the input; connect to the
+already running MCP server at [mcp] url over streamable HTTP; initialize;
+discover its tools with tools/list; offer the model every tool except the
+host-only controls; run the graph inside the open session.
 Writes report.json and trace.jsonl into --output.
 
 Exit status 0 for every planned ending (completed, budget_exhausted,
@@ -30,18 +31,18 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from graph import build_graph
 from agents import HOST_ONLY, MCPAgent
-from api import OVERLAY_ENV, Backend, load_overlay
+from api import load_overlay
 from run import run
 from state import RunContext
 from tracer import Tracer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CONFIG_SCHEMA = REPO_ROOT / "agent" / "schemas" / "config.schema.json"
+CONFIG_SCHEMA = REPO_ROOT / "agent" / "schemas" / "hw3" / "config.interim.schema.json"
 RUNS_DIR = REPO_ROOT / "agent" / "runs"
 QUERY_SETS = ("dev", "heldout-a", "heldout-b")
 
@@ -67,27 +68,6 @@ def load_config(path: Path) -> dict:
         sys.exit(f"config {path}:\n  " + "\n  ".join(problems))
     return config
 
-
-def server_params(config: dict, mcp_json: Path | None = None,
-                  extra_env: dict | None = None) -> tuple[str, StdioServerParameters]:
-    """
-    The single server entry of the mcp.json named by [mcp] config (relative to
-    the repository root), as stdio parameters. mcp_json overrides that file:
-    tests use it to point the server at a temporary evidence folder.
-    """
-    mcp_json = mcp_json or REPO_ROOT / config["mcp"]["config"]
-    servers = json.loads(mcp_json.read_text(encoding="utf-8"))["mcpServers"]
-    if len(servers) != 1:
-        sys.exit(f"{mcp_json}: expected exactly one server, found {sorted(servers)}")
-    name, entry = next(iter(servers.items()))
-    # Relative paths in mcp.json are relative to the repository root.
-    # The SDK merges env into its default environment; extra_env carries the
-    # host's experiment settings (the injection overlay) to the server process.
-    env = {**(entry.get("env") or {}), **(extra_env or {})}
-    return name, StdioServerParameters(command=entry["command"], args=entry.get("args", []),
-                                       env=env or None, cwd=REPO_ROOT)
-
-
 def default_model_client():
     """AsyncOpenAI with the key from the shell or the repository's .env."""
     from openai import AsyncOpenAI
@@ -99,7 +79,7 @@ def default_model_client():
 
 
 async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
-                    model_client=None, mcp_json: Path | None = None) -> str:
+                    model_client=None) -> str:
     config = load_config(config_path)
     kind = config["agent"]["kind"]
 
@@ -153,9 +133,9 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
     if kind != "mcp":
         sys.exit(f'[agent] kind {kind!r}: HW3 runs only the MCP agent')
 
-    server_name, params = server_params(config, mcp_json,
-                                        {OVERLAY_ENV: overlay["path"]} if overlay else None)
-    async with stdio_client(params) as (read_stream, write_stream):
+    server_name = "isso"
+    url = config["mcp"]["url"]
+    async with streamable_http_client(url) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
             await session.initialize()
             listed = (await session.list_tools()).tools
@@ -173,13 +153,10 @@ def main():
     parser.add_argument("--output", type=Path,
                         help="folder for report.json and trace.jsonl (default: agent/runs/hw3-<config>-<set>)")
     parser.add_argument("--config", type=Path, required=True, help="TOML config, e.g. configs/hw3.toml")
-    parser.add_argument("--mcp-json", type=Path,
-                        help="use this server file instead of [mcp] config: the repository-root mcp.json "
-                             "has the sandbox's paths, so local runs pass mcp.hw3.local.json")
     args = parser.parse_args()
     output = args.output or RUNS_DIR / f"hw3-{args.config.stem}-{args.input.name}"
 
-    status = asyncio.run(run_agent(args.input, output, args.config, mcp_json=args.mcp_json))
+    status = asyncio.run(run_agent(args.input, output, args.config))
     print(f"{status}: {output / 'report.json'}, {output / 'trace.jsonl'}")
 
 

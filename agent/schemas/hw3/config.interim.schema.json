@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aidenwong04/isso-rag-chatbot/agent/schemas/hw3/config.interim.schema.json",
+  "title": "ISSO HW3 config.toml (interim)",
+  "description": "Interim schema for the HW3 agent while it moves from HW2 to HW3: the HW2 config schema with [mcp] url in place of [mcp] config and without [sandbox]. Replace it with agent/schemas/hw3/config.schema.json once the config has [run], [checkpoint], and [postgres]. Extra settings are allowed. Never put secrets in this file.",
+  "type": "object",
+  "required": [
+    "scan",
+    "model",
+    "budget",
+    "agent",
+    "mcp"
+  ],
+  "properties": {
+    "scan": {
+      "type": "object",
+      "required": [
+        "corpus_version",
+        "k"
+      ],
+      "properties": {
+        "corpus_version": {
+          "const": "f186563d6a1e"
+        },
+        "k": {
+          "const": 3
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": [
+        "provider",
+        "name"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "temperature": {
+          "type": "number"
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "required": [
+        "max_tokens",
+        "output_allowance",
+        "max_steps",
+        "no_progress_limit"
+      ],
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Run-wide charge: provider-reported input plus output tokens summed over every model_call."
+        },
+        "output_allowance": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "no_progress_limit": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "mcp",
+            "codeact"
+          ]
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "description": "The URL of the MCP server's endpoint, for example http://127.0.0.1:8000/mcp locally or http://mcp:8000/mcp in the cluster."
+        }
+      }
+    },
+    "experiment": {
+      "type": "object",
+      "properties": {
+        "injection_overlay": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional overlay file used only for the injection experiment. It has a separate hash and never changes the canonical corpus pin."
+        }
+      }
+    }
+  }
+}
