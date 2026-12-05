@@ -1,5 +1,5 @@
 """
-mcp_server - the stdio MCP server for the HW2 MCP agent (brief section 3.2).
+mcp_server - the MCP server for the HW3 MCP agent, over streamable HTTP.
 
 A thin layer over Backend (api.py): each tool calls one Backend method and
 turns its {"ok", "msg", ...} result into an MCP result. All behavior lives in
@@ -8,13 +8,13 @@ the Backend; this file is protocol only.
 Adapted from the staff reference pattern, comse6998-019/hw2-tool-boundary
 reference/cldk_mcp_server.py (MCPServer, @mcp.tool, ToolError).
 
-Started by the host from the repository-root mcp.json, for example:
-    env/bin/python agent/src/hw3/mcp_server.py \
-        --prepared-dir agent/prepared --evidence-dir /sandbox/work/evidence
+Runs as its own process (its own Deployment in the cluster) and serves MCP at
+http://<host>:<port>/mcp. Locally, for example:
+    env/bin/python agent/src/hw3/mcp_server.py --prepared-dir agent/prepared \
+        --evidence-dir agent/work/hw3/evidence --host 127.0.0.1 --port 8000
 
-Transport rules (brief line 155):
-  - stdout carries protocol JSON only. Never print() here: a stray line on
-    stdout breaks the transport. Diagnostics go to stderr through `log`.
+The default host is 0.0.0.0 because other Pods cannot connect to 127.0.0.1.
+Diagnostics go to stderr through `log`.
 
 Model-facing tools: current_item, read, read_neighbors, classify,
 read_packet, write_evidence. Host-only: set_alert, reset_packets. The host
@@ -242,14 +242,18 @@ def write_evidence(quote: str) -> EvidenceResult:
 
 def main() -> None:
     global _backend
-    parser = argparse.ArgumentParser(description="ISSO HW2 MCP server (stdio)")
+    parser = argparse.ArgumentParser(description="ISSO HW3 MCP server (streamable HTTP)")
     parser.add_argument("--prepared-dir", type=Path, required=True,
                         help="folder written by prepare.py: chunks.json, neighbors.json, <set>/...")
     parser.add_argument("--evidence-dir", type=Path, required=True,
                         help="writable folder holding <query_id>.json packets")
+    parser.add_argument("--host", default="0.0.0.0",
+                        help="address to bind; 0.0.0.0 so other Pods can connect (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8000,
+                        help="port to listen on; the MCP endpoint is /mcp (default: 8000)")
     args = parser.parse_args()
 
-    # stderr only: stdout belongs to the protocol.
+    # Logs go to stderr, which kubectl logs shows.
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     log.info("starting: prepared=%s evidence=%s", args.prepared_dir, args.evidence_dir)
@@ -262,7 +266,7 @@ def main() -> None:
 
     Path("/tmp/ready").touch()  # the readiness probe checks this file
 
-    mcp.run()
+    mcp.run("streamable-http", host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
