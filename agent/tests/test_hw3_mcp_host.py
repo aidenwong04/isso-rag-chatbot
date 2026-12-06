@@ -1,13 +1,14 @@
 """
-End-to-end tests for the HW2 MCP host, with a scripted stand-in for the model.
+End-to-end tests for the HW3 MCP host, with a scripted stand-in for the model.
 
     env/bin/python -m unittest discover -s agent/tests -v
 
-Only the model is replaced. The host starts the real MCP server from mcp.json
-over stdio, discovers its tools, and runs the real graph against the frozen
-dev inputs, so these tests cover discovery, the dispatcher, the server's
-refusals, phases, settlement, evidence updates, and finalize. Each run writes
-packets to a temporary evidence folder (a temporary mcp.json points there).
+Only the model is replaced. Each run starts the real MCP server as a
+subprocess on a free local port, with its own temporary evidence folder; the
+host connects to it over streamable HTTP, discovers its tools, and runs the
+real graph against the frozen dev inputs, so these tests cover discovery, the
+dispatcher, the server's refusals, phases, settlement, evidence updates, and
+finalize. The server's log is kept in the run's temporary folder.
 
 The script gives some items deliberately bad behavior: a host-only control, an
 out-of-scope read, an unknown tool, malformed JSON, a string label, repeated
@@ -17,8 +18,11 @@ line is validated against the HW2 schemas.
 
 import asyncio
 import json
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,29 +129,73 @@ class ScriptedModel:
 
 # --- Helpers ---------------------------------------------------------------------------
 
+def free_port() -> int:
+    """A port that nothing is listening on, chosen by the OS (bind to port 0)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_server(evidence: Path, log: Path, timeout: float = 15.0) -> tuple[subprocess.Popen, str]:
+    """
+    Starts the real MCP server on a free local port, writing packets to
+    evidence, and waits until it accepts connections. Returns the process and
+    its MCP URL. Fails at once if the server exits during startup (for
+    example, inputs that fail verification), with its log in the message.
+    """
+    port = free_port()
+    with open(log, "w") as out:
+        proc = subprocess.Popen(
+            [str(REPO_ROOT / "env" / "bin" / "python"), str(REPO_ROOT / "agent" / "src" / "hw3" / "mcp_server.py"),
+             "--prepared-dir", str(REPO_ROOT / "agent" / "prepared"), "--evidence-dir", str(evidence),
+             "--host", "127.0.0.1", "--port", str(port)],
+            stdout=out, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + timeout
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"MCP server exited with code {proc.returncode}:\n{log.read_text()}")
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return proc, f"http://127.0.0.1:{port}/mcp"
+        except OSError:
+            if time.monotonic() > deadline:
+                stop_server(proc)
+                raise RuntimeError(f"MCP server not listening after {timeout:.0f}s:\n{log.read_text()}")
+            time.sleep(0.1)
+
+
+def stop_server(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def run_host(work: Path, budget: dict | None = None):
-    """Runs the host with a temporary mcp.json and config; returns (status, report, trace, evidence dir)."""
+    """
+    Starts an MCP server for this run, runs the host against it with a
+    temporary config, and stops the server; returns (status, report, trace,
+    evidence dir).
+    """
     evidence = work / "evidence"
-    mcp_json = work / "mcp.json"
-    mcp_json.write_text(json.dumps({"mcpServers": {"isso": {
-        "command": str(REPO_ROOT / "env" / "bin" / "python"),
-        "args": [str(REPO_ROOT / "agent" / "src" / "hw3" / "mcp_server.py"),
-                 "--prepared-dir", str(REPO_ROOT / "agent" / "prepared"), "--evidence-dir", str(evidence)],
-        "env": {}}}}))
     settings = {"max_tokens": 600000, "output_allowance": 1024, "max_steps": 300, "no_progress_limit": 3}
     settings.update(budget or {})
-    config = work / "config.toml"
-    config.write_text(
-        '[scan]\ncorpus_version = "f186563d6a1e"\nk = 3\n'
-        '[model]\nprovider = "openai"\nname = "scripted"\ntemperature = 0\n'
-        "[budget]\n" + "".join(f"{k} = {v}\n" for k, v in settings.items()) +
-        '[agent]\nkind = "mcp"\n'
-        '[mcp]\nconfig = "mcp.json"\n'
-        '[sandbox]\npolicy = "policy.yaml"\n'
-    )
-    output = work / "out"
-    status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config,
-                                       model_client=ScriptedModel(), mcp_json=mcp_json))
+    proc, url = start_server(evidence, work / "server.log")
+    try:
+        config = work / "config.toml"
+        config.write_text(
+            '[scan]\ncorpus_version = "f186563d6a1e"\nk = 3\n'
+            '[model]\nprovider = "openai"\nname = "scripted"\ntemperature = 0\n'
+            "[budget]\n" + "".join(f"{k} = {v}\n" for k, v in settings.items()) +
+            '[agent]\nkind = "mcp"\n'
+            f'[mcp]\nurl = "{url}"\n'
+        )
+        output = work / "out"
+        status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=ScriptedModel()))
+    finally:
+        stop_server(proc)
     report = json.loads((output / "report.json").read_text())
     trace = [json.loads(line) for line in (output / "trace.jsonl").read_text().splitlines()]
     return status, report, trace, evidence
