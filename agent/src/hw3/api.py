@@ -32,6 +32,7 @@ import difflib
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -62,13 +63,17 @@ QUERY_SETS = ("dev", "heldout-a", "heldout-b")
 
 # Defaults for Backend() with no arguments, set by the CodeAct harness in the
 # worker's environment, so generated code can write Backend() (brief line 126).
-PREPARED_DIR_ENV = "ISSO_PREPARED_DIR"
-EVIDENCE_DIR_ENV = "ISSO_EVIDENCE_DIR"
 
 # The injection experiment (brief section 6.2): a path to an overlay file such as
 # fixtures/injection.json. Set by the host for the MCP server's process and by
 # the CodeAct harness for its workers; unset for clean runs.
 OVERLAY_ENV = "ISSO_INJECTION_OVERLAY"
+
+# [run] id in agent/schemas/hw3/config.schema.json.
+RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+
+# The keys of one packet item (examples/evidence.example.json in hw3-isso).
+ITEM_KEYS = frozenset({"chunk_id", "quote", "source", "url"})
 CORPUS_SHA256 = "f186563d6a1e702703386a25e5047e44eac3d666a7fe382d516c86dd47e5bf8e"
 
 
@@ -112,25 +117,21 @@ def passage_block(chunk_id: str, text: str) -> str:
 class Backend:
     """One item's view of the frozen inputs and its question's packet."""
 
-    def __init__(self, prepared_dir: Path | None = None, evidence_dir: Path | None = None,
-                 overlay_path: Path | None = None):
+    def __init__(self, prepared_dir: Path, runs_dir: Path, overlay_path: Path | None = None):
         """
         prepared_dir: the folder holding manifest.json, chunks.json,
             neighbors.json, and <set>/{queries,candidates}.json.
-        evidence_dir: the writable folder holding <query_id>.json packets.
+        runs_dir: the writable folder holding one <run_id>/evidence/ folder of
+            <query_id>.json packets per run. Which run is current is set by
+            restore_packets; until then evidence_dir is None.
 
         The frozen candidate lists and neighbors are loaded once here, so the
         per-item methods only look things up.
         """
-        # With no arguments (generated CodeAct code), the folders come from
-        # the environment the harness sets for the worker.
-        prepared_dir = prepared_dir or os.environ.get(PREPARED_DIR_ENV)
-        evidence_dir = evidence_dir or os.environ.get(EVIDENCE_DIR_ENV)
-        if not prepared_dir or not evidence_dir:
-            raise ValueError(f"Backend needs prepared_dir and evidence_dir, or the "
-                             f"{PREPARED_DIR_ENV} and {EVIDENCE_DIR_ENV} environment variables")
         self.prepared_dir = Path(prepared_dir)
-        self.evidence_dir = Path(evidence_dir)
+        self.runs_dir = Path(runs_dir)
+        self.run_id: str | None = None
+        self.evidence_dir: Path | None = None
 
         # The injection overlay, when the experiment enables it. A broken or
         # mismatched overlay refuses everything, like a failed verification:
@@ -173,7 +174,7 @@ class Backend:
             self.neighbors = {record["chunk_id"]: record["neighbors"] for record in json.load(f)}
 
         # query_id -> {"id", "text", "audience"}, from all three sets' frozen query files.
-        # query_ids_by_set: set name -> its query ids in file order (for reset_packets).
+        # query_ids_by_set: set name -> its query ids in file order (for restore_packets).
         self.queries = {}
         self.query_ids_by_set = {}
         for query_set in QUERY_SETS:
@@ -257,6 +258,10 @@ class Backend:
         """
         if self.verification_error:
             return self._refuse_item(self.verification_error)
+        # Every item operation starts here, so this one check keeps the packet
+        # tools off until the host has named the run (a new server knows none).
+        if self.evidence_dir is None:
+            return self._refuse_item("refused: no run is restored; the host calls restore_packets first")
         if phase not in PHASES:
             return self._refuse_item("refused: unknown phase")
         if phase == "evidence" and self.alert_id is not None and alert_id != self.alert_id:
@@ -304,35 +309,70 @@ class Backend:
             "phase": self.phase,
         }
 
-    def reset_packets(self, query_set: str) -> dict:
+    def restore_packets(self, query_set: str, run_id: str, items: list[dict]) -> dict:
         """
-        Host-only: writes an empty packet {"query_id": q, "items": []} for every
-        question in query_set, replacing whatever was there (brief lines 215,
-        518: every launch starts from empty packets). Called once before a
-        run's first item: by the MCP host through a host-only server tool, by
-        the CodeAct parent on its own Backend. Clears the current item, so no
-        stage survives a reset.
+        Host-only: makes the run's packet folder, <runs_dir>/<run_id>/evidence/,
+        hold exactly the accepted state the host sends (HW3 brief section 4.4).
+        Called at every start of a run and again after an MCP server restart,
+        before any item. A new run sends no items, so every packet is empty; a
+        resume sends the accepted items that Postgres holds for the run.
+
+        items: the accepted evidence items, each {"query_id", "chunk_id",
+        "quote", "source", "url"}, in the order they were accepted. Every packet
+        of query_set is rewritten from them, empty if it has none, and any other
+        file in the folder is removed. So a kill during a packet write, or an
+        item written but never committed, leaves nothing behind once the host
+        restores. Clears the current item.
 
         Destructive, so never offered to the model, like set_alert.
         """
+        # The run ID becomes a folder name, so check it before building a path:
+        # the config schema's pattern, minus the two names that pattern still
+        # allows, then where the path actually lands (catches any other escape).
+        if not RUN_ID_PATTERN.fullmatch(run_id) or run_id in {".", ".."}:
+            return {"ok": False, "msg": f"refused: invalid run_id {run_id!r}"}
+        evidence_dir = self.runs_dir / run_id / "evidence"
+        if not evidence_dir.resolve().is_relative_to(self.runs_dir.resolve()):
+            return {"ok": False, "msg": f"refused: run_id {run_id!r} points outside the runs folder"}
+
         if self.verification_error:
             return {"ok": False, "msg": self.verification_error}
         if query_set not in self.query_ids_by_set:
             return {"ok": False, "msg": f"refused: unknown query set {query_set!r}"}
 
-        self._clear_item()
+        # Group the items into packets, checking each one first. Nothing is
+        # written unless every item is valid, so a bad state never half-applies.
         query_ids = self.query_ids_by_set[query_set]
-        try:
-            self.evidence_dir.mkdir(parents=True, exist_ok=True)
-            for query_id in query_ids:
-                self._write_atomically(
-                    self.evidence_dir / f"{query_id}.json",
-                    serialize_packet({"query_id": query_id, "items": []}),
-                )
-        except OSError as e:
-            return {"ok": False, "msg": f"error: packets for {query_set} could not be reset ({e.strerror})"}
+        packets = {query_id: [] for query_id in query_ids}
+        for n, item in enumerate(items):
+            if not isinstance(item, dict) or set(item) != ITEM_KEYS | {"query_id"}:
+                return {"ok": False, "msg": f"refused: item {n} must have exactly the keys "
+                                            f"{sorted(ITEM_KEYS | {'query_id'})}"}
+            if item["query_id"] not in packets:
+                return {"ok": False, "msg": f"refused: item {n} is for {item['query_id']!r}, "
+                                            f"which is not a question of {query_set}"}
+            if any(i["chunk_id"] == item["chunk_id"] for i in packets[item["query_id"]]):
+                return {"ok": False, "msg": f"refused: item {n} repeats chunk {item['chunk_id']!r} "
+                                            f"in the packet of {item['query_id']}"}
+            packets[item["query_id"]].append({k: item[k] for k in ("chunk_id", "quote", "source", "url")})
 
-        return {"ok": True, "msg": "success", "query_set": query_set, "query_ids": list(query_ids)}
+        self._clear_item()
+        self.run_id, self.evidence_dir = None, None
+        try:
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            expected = {f"{query_id}.json" for query_id in query_ids}
+            for stray in evidence_dir.iterdir():
+                if stray.name not in expected:
+                    stray.unlink()
+            for query_id, packet_items in packets.items():
+                self._write_atomically(evidence_dir / f"{query_id}.json",
+                                       serialize_packet({"query_id": query_id, "items": packet_items}))
+        except OSError as e:
+            return {"ok": False, "msg": f"error: packets for run {run_id} could not be restored ({e.strerror})"}
+
+        self.run_id, self.evidence_dir = run_id, evidence_dir
+        return {"ok": True, "msg": "success", "run_id": run_id, "query_set": query_set,
+                "query_ids": list(query_ids), "items": len(items)}
 
     # --- Model-facing operations ---------------------------------------------
 

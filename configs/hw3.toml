@@ -1,7 +1,7 @@
 # The HW3 agent's local configuration, started from configs/mcp.toml (HW2).
 # It follows the interim schema agent/schemas/hw3/config.interim.schema.json.
 # The final HW3 schema (agent/schemas/hw3/config.schema.json) also needs
-# [run], [checkpoint], [postgres], and the new [model] keys; the [scan] blocks
+# [checkpoint], [postgres], and the new [model] keys; the [scan] blocks
 # to copy in are in configs/hw3/scan/.
 
 [scan]
@@ -22,6 +22,9 @@ classify_attempts = 3   # refused classify proposals allowed per item (extra set
 
 [agent]
 kind = "mcp"
+
+[run]
+id = "local-dev"   # in the cluster, written from HW3_RUN_ID at each run
 
 [mcp]
 url = "http://127.0.0.1:8000/mcp"   # a server started by hand; in the cluster, http://mcp:8000/mcp

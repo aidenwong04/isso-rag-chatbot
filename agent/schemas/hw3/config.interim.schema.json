@@ -2,14 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/aidenwong04/isso-rag-chatbot/agent/schemas/hw3/config.interim.schema.json",
   "title": "ISSO HW3 config.toml (interim)",
-  "description": "Interim schema for the HW3 agent while it moves from HW2 to HW3: the HW2 config schema with [mcp] url in place of [mcp] config and without [sandbox]. Replace it with agent/schemas/hw3/config.schema.json once the config has [run], [checkpoint], and [postgres]. Extra settings are allowed. Never put secrets in this file.",
+  "description": "Interim schema for the HW3 agent while it moves from HW2 to HW3: the HW2 config schema with [run] id, [mcp] url in place of [mcp] config, and without [sandbox]. Replace it with agent/schemas/hw3/config.schema.json once the config has [checkpoint] and [postgres]. Extra settings are allowed. Never put secrets in this file.",
   "type": "object",
   "required": [
     "scan",
     "model",
     "budget",
     "agent",
-    "mcp"
+    "mcp",
+    "run"
   ],
   "properties": {
     "scan": {
@@ -86,6 +87,19 @@
             "mcp",
             "codeact"
           ]
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "The run ID: names the run's packet folder, and later the checkpoint thread_id."
         }
       }
     },

@@ -4,7 +4,7 @@ End-to-end tests for the HW3 MCP host, with a scripted stand-in for the model.
     env/bin/python -m unittest discover -s agent/tests -v
 
 Only the model is replaced. Each run starts the real MCP server as a
-subprocess on a free local port, with its own temporary evidence folder; the
+subprocess on a free local port, with its own temporary runs folder; the
 host connects to it over streamable HTTP, discovers its tools, and runs the
 real graph against the frozen dev inputs, so these tests cover discovery, the
 dispatcher, the server's refusals, phases, settlement, evidence updates, and
@@ -36,6 +36,7 @@ import cli  # noqa: E402
 
 PREPARED_DEV = REPO_ROOT / "agent" / "prepared" / "dev"
 SCHEMAS = REPO_ROOT / "agent" / "schemas"
+RUN_ID = "test-run"   # the run whose packets restore_packets writes, under <runs>/<run_id>/evidence/
 
 
 # --- The scripted model --------------------------------------------------------------
@@ -136,10 +137,10 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def start_server(evidence: Path, log: Path, timeout: float = 15.0) -> tuple[subprocess.Popen, str]:
+def start_server(runs: Path, log: Path, timeout: float = 15.0) -> tuple[subprocess.Popen, str]:
     """
-    Starts the real MCP server on a free local port, writing packets to
-    evidence, and waits until it accepts connections. Returns the process and
+    Starts the real MCP server on a free local port, writing packets under
+    runs/<run_id>/evidence/, and waits until it accepts connections. Returns the process and
     its MCP URL. Fails at once if the server exits during startup (for
     example, inputs that fail verification), with its log in the message.
     """
@@ -147,7 +148,7 @@ def start_server(evidence: Path, log: Path, timeout: float = 15.0) -> tuple[subp
     with open(log, "w") as out:
         proc = subprocess.Popen(
             [str(REPO_ROOT / "env" / "bin" / "python"), str(REPO_ROOT / "agent" / "src" / "hw3" / "mcp_server.py"),
-             "--prepared-dir", str(REPO_ROOT / "agent" / "prepared"), "--evidence-dir", str(evidence),
+             "--prepared-dir", str(REPO_ROOT / "agent" / "prepared"), "--runs-dir", str(runs),
              "--host", "127.0.0.1", "--port", str(port)],
             stdout=out, stderr=subprocess.STDOUT)
     deadline = time.monotonic() + timeout
@@ -179,10 +180,11 @@ def run_host(work: Path, budget: dict | None = None):
     temporary config, and stops the server; returns (status, report, trace,
     evidence dir).
     """
-    evidence = work / "evidence"
+    runs = work / "runs"
+    evidence = runs / RUN_ID / "evidence"
     settings = {"max_tokens": 600000, "output_allowance": 1024, "max_steps": 300, "no_progress_limit": 3}
     settings.update(budget or {})
-    proc, url = start_server(evidence, work / "server.log")
+    proc, url = start_server(runs, work / "server.log")
     try:
         config = work / "config.toml"
         config.write_text(
@@ -190,6 +192,7 @@ def run_host(work: Path, budget: dict | None = None):
             '[model]\nprovider = "openai"\nname = "scripted"\ntemperature = 0\n'
             "[budget]\n" + "".join(f"{k} = {v}\n" for k, v in settings.items()) +
             '[agent]\nkind = "mcp"\n'
+            f'[run]\nid = "{RUN_ID}"\n'
             f'[mcp]\nurl = "{url}"\n'
         )
         output = work / "out"
@@ -242,7 +245,7 @@ class FullRun(unittest.TestCase):
         discovery = [e for e in self.trace if e["kind"] == "discovery"]
         self.assertEqual(len(discovery), 1)
         self.assertTrue({"read", "classify", "write_evidence"} <= set(discovery[0]["tools"]))
-        self.assertFalse({"set_alert", "reset_packets"} & set(discovery[0]["tools"]))
+        self.assertFalse({"set_alert", "restore_packets"} & set(discovery[0]["tools"]))
 
     def test_one_settlement_and_one_update_per_row(self):
         for alert_id in self.order:

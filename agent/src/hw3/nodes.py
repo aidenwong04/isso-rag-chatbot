@@ -6,7 +6,7 @@ Same loop as HW1 (next_alert -> guard -> model -> dispatcher), with:
   - an agent (agents.py, codeact.py) that supplies the model's tools, the
     host's trusted operations (its controller), and how a model tool call
     runs: through the MCP server, or as a script / harness action in CodeAct;
-  - host-only controls (set_alert, reset_packets) never offered to the model
+  - host-only controls (set_alert, restore_packets) never offered to the model
     and refused by name in the dispatcher (brief line 183);
   - a phase per item: classify, then only after an accepted label 1, evidence,
     continuing the same conversation; label 0 and unclassified items skip
@@ -72,8 +72,9 @@ def route(runtime: Runtime[RunContext], state: AgentState, decision: str, by: st
 async def discovery_node(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     """
     Runs once. Records the model-facing tools, loads the frozen candidate rows
-    (IDs only), empties the set's packets through the controller's host-only
-    reset_packets, and prefills every row as pending.
+    (IDs only), names the run and restores its packets through the
+    controller's host-only restore_packets, and prefills every row as pending.
+    No accepted items are restored yet: that state comes from Postgres later.
     """
     context = runtime.context
     context.agent.discovery_event(context.tracer)
@@ -83,10 +84,10 @@ async def discovery_node(state: AgentState, runtime: Runtime[RunContext]) -> dic
     with open(context.input_dir / "candidates.json", encoding="utf-8") as f:
         candidates = json.load(f)
 
-    reset = await context.agent.controller.reset_packets(context.query_set)
+    reset = await context.agent.controller.restore_packets(context.run_id, context.query_set, [])
     if not reset.ok:
-        # Packets that may hold earlier evidence would make the run invalid.
-        raise RuntimeError(f"reset_packets({context.query_set!r}) failed: {reset.error}")
+        # Packets that may hold unaccepted evidence would make the run invalid.
+        raise RuntimeError(f"restore_packets({context.run_id!r}, {context.query_set!r}) failed: {reset.error}")
     context.tracer.emit("state_change", node="discovery", alert_count=len(candidates),
                         packets_reset=reset.payload["query_ids"])
 

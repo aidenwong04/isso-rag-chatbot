@@ -37,6 +37,7 @@ class RunContext:
     input_dir: Path        # the prepared query set folder, <prepared>/<set>
     output_dir: Path       # where report.json and trace.jsonl are written
     query_set: str         # "dev", "heldout-a", or "heldout-b"
+    run_id: str            # [run] id: names the run's packet folder on the MCP server
     manifest_sha256: str   # SHA-256 of the frozen manifest the report echoes
     k: int                 # [scan] candidates per question
     model: str             # the model id the agent calls

@@ -11,13 +11,13 @@ reference/cldk_mcp_server.py (MCPServer, @mcp.tool, ToolError).
 Runs as its own process (its own Deployment in the cluster) and serves MCP at
 http://<host>:<port>/mcp. Locally, for example:
     env/bin/python agent/src/hw3/mcp_server.py --prepared-dir agent/prepared \
-        --evidence-dir agent/work/hw3/evidence --host 127.0.0.1 --port 8000
+        --runs-dir agent/work/hw3/runs --host 127.0.0.1 --port 8000
 
 The default host is 0.0.0.0 because other Pods cannot connect to 127.0.0.1.
 Diagnostics go to stderr through `log`.
 
 Model-facing tools: current_item, read, read_neighbors, classify,
-read_packet, write_evidence. Host-only: set_alert, reset_packets. The host
+read_packet, write_evidence. Host-only: set_alert, restore_packets. The host
 filters them out of what it offers the model, and its dispatcher rejects a
 model request naming either (line 183); the server itself still serves them,
 because the host and staff call them directly.
@@ -117,11 +117,13 @@ class EvidenceResult(TypedDict):
     checks: Checks
 
 
-class ResetResult(TypedDict):
-    """reset_packets, host-only."""
+class RestoreResult(TypedDict):
+    """restore_packets, host-only."""
     msg: str
+    run_id: str
     query_set: str
     query_ids: list[str]
+    items: int
 
 
 class AlertResult(TypedDict):
@@ -168,15 +170,26 @@ def set_alert(alert_id: str, phase: str) -> AlertResult:
     return unwrap(result, AlertResult)
 
 
+class RestoreItem(TypedDict):
+    """One accepted evidence item, with the question whose packet holds it."""
+    query_id: str
+    chunk_id: str
+    quote: str
+    source: str
+    url: str
+
+
 @mcp.tool(description=(
-    "HOST-ONLY control, never offered to the model. Replaces every packet of a "
-    "query set ('dev', 'heldout-a', or 'heldout-b') with an empty one. Called "
-    "once before a run's first item. Clears the current item."
+    "HOST-ONLY control, never offered to the model. Names the current run and "
+    "rewrites every packet of its query set ('dev', 'heldout-a', or 'heldout-b') "
+    "under <runs>/<run_id>/evidence/ from the accepted items: empty for a new run, "
+    "the run's accepted state on a resume. Called at each start of a run and after "
+    "a server restart, before any item. Clears the current item."
 ))
-def reset_packets(query_set: str) -> ResetResult:
-    """Host-only: empties the query set's packets before a run."""
-    result = _backend.reset_packets(query_set)
-    return unwrap(result, ResetResult)
+def restore_packets(run_id: str, query_set: str, items: list[RestoreItem]) -> RestoreResult:
+    """Host-only: makes the run's packets equal its accepted state."""
+    result = _backend.restore_packets(query_set, run_id, [dict(i) for i in items])
+    return unwrap(result, RestoreResult)
 
 
 # --- Model-facing tools ----------------------------------------------------------
@@ -245,8 +258,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ISSO HW3 MCP server (streamable HTTP)")
     parser.add_argument("--prepared-dir", type=Path, required=True,
                         help="folder written by prepare.py: chunks.json, neighbors.json, <set>/...")
-    parser.add_argument("--evidence-dir", type=Path, required=True,
-                        help="writable folder holding <query_id>.json packets")
+    parser.add_argument("--runs-dir", type=Path, required=True,
+                        help="writable folder holding <run_id>/evidence/<query_id>.json packets")
     parser.add_argument("--host", default="0.0.0.0",
                         help="address to bind; 0.0.0.0 so other Pods can connect (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000,
@@ -256,11 +269,11 @@ def main() -> None:
     # Logs go to stderr, which kubectl logs shows.
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    log.info("starting: prepared=%s evidence=%s", args.prepared_dir, args.evidence_dir)
+    log.info("starting: prepared=%s runs=%s", args.prepared_dir, args.runs_dir)
 
     # Verify and load the inputs before serving: bad inputs stop the server
     # loudly instead of refusing every tool call later.
-    _backend = Backend(prepared_dir=args.prepared_dir, evidence_dir=args.evidence_dir)
+    _backend = Backend(prepared_dir=args.prepared_dir, runs_dir=args.runs_dir)
     if _backend.verification_error:
         sys.exit(_backend.verification_error)
 

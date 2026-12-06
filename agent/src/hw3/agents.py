@@ -5,7 +5,7 @@ The graph (nodes.py) is shared: discovery, next_alert, guard, model, the
 dispatcher's validation and settlement, report, finalize. Each agent supplies:
 
   controller   the host's trusted operations: set_alert, current_item,
-               reset_packets, classify, write_evidence. MCPController goes
+               restore_packets, classify, write_evidence. MCPController goes
                through the MCP session (the host never opens target files);
                BackendController calls the CodeAct parent's own Backend.
   tool_defs    the tools offered to the model, in the provider's format
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 # Server controls only the host calls. Never offered to the model; the
 # dispatcher refuses them by name if the model asks anyway (brief line 183).
-HOST_ONLY = frozenset({"set_alert", "reset_packets"})
+HOST_ONLY = frozenset({"set_alert", "restore_packets"})
 
 
 @dataclass
@@ -92,8 +92,8 @@ class MCPController:
     async def current_item(self) -> Outcome:
         return await self.call("current_item", {})
 
-    async def reset_packets(self, query_set: str) -> Outcome:
-        return await self.call("reset_packets", {"query_set": query_set})
+    async def restore_packets(self, run_id: str, query_set: str, items: list[dict]) -> Outcome:
+        return await self.call("restore_packets", {"run_id": run_id, "query_set": query_set, "items": items})
 
 
 class BackendController:
@@ -116,8 +116,8 @@ class BackendController:
     async def current_item(self) -> Outcome:
         return self.wrap(self.backend.current_item())
 
-    async def reset_packets(self, query_set: str) -> Outcome:
-        return self.wrap(self.backend.reset_packets(query_set))
+    async def restore_packets(self, run_id: str, query_set: str, items: list[dict]) -> Outcome:
+        return self.wrap(self.backend.restore_packets(query_set, run_id, items))
 
     async def classify(self, arguments: dict, delivered: set[str]) -> Outcome:
         """
