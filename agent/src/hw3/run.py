@@ -15,7 +15,8 @@ checkpoint and does one of three things:
                       checkpoint but before finalize still needs finalize
 
 Every attempt writes a resume event first. Only an attempt that ends the run
-writes the report and the one terminal event; an attempt that fails (for
+writes ledger.jsonl (exported from Postgres), the report, and the one
+terminal event; an attempt that fails (for
 example, Postgres or the MCP server unreachable) re-raises without them, so
 the process exits non-zero and Kubernetes starts the next attempt.
 """
@@ -79,6 +80,7 @@ async def run(app, context: RunContext) -> str:
             # Finished and finalized before: nothing to add to the trace or report.
             return state.get("terminal_status") or "completed"
 
+        await context.ledger.begin_attempt(tracer.attempts + 1)
         tracer.emit("resume", attempt=tracer.attempts + 1,
                     checkpoint_id=None if new_run else snapshot.config["configurable"]["checkpoint_id"],
                     next_alert_id=None if finished else next_alert_id(state, candidates))
@@ -95,6 +97,8 @@ async def run(app, context: RunContext) -> str:
                 pass
 
         terminal_status = last_state.get("terminal_status") or "crashed"
+        # No model call comes after this, so the export holds the whole ledger.
+        await context.ledger.export(context.output_dir / "ledger.jsonl")
         finalize(last_state, terminal_status, context)
         return terminal_status
     finally:

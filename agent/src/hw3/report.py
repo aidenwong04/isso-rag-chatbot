@@ -1,5 +1,5 @@
 """
-report - report rows, evidence updates, and finalize for the HW2 MCP host.
+report - report rows, evidence updates, and finalize for the HW3 MCP host.
 
 Adapted from src/hw1/report.py to report.schema.json: rows carry query_id,
 chunk_id, chunk-id evidence, and an evidence_update; the report echoes the
@@ -121,7 +121,7 @@ def write_report(alert_order, rows, updates, used_tokens, terminal_status, conte
         "agent_kind": context.agent.kind,
         "budget": {
             "max_tokens": context.token_budget,
-            "used_tokens": used_tokens,
+            "used_tokens": used_tokens,   # the ledger's charge (ledger.Ledger.charged)
             "exhausted": terminal_status == "budget_exhausted",
         },
         "alerts": alerts,
@@ -135,8 +135,9 @@ def write_report(alert_order, rows, updates, used_tokens, terminal_status, conte
 
 def finalize(state, terminal_status, context, error=None):
     """
-    The end of every run, planned or not. Called once from the runner's
-    finally block, so it also runs after a crash. In order:
+    The end of a run: called once, by the attempt that ends it (completed,
+    budget_exhausted, or max_steps). A crashed or killed attempt never calls
+    it, so the next attempt can resume. In order:
       1. settle every row still pending, with its state_change event
       2. give every item without an evidence update a skipped one, with its event
       3. write report.json
@@ -158,7 +159,7 @@ def finalize(state, terminal_status, context, error=None):
             emit_update(tracer, alert_id, update)
 
     try:
-        write_report(order, rows, updates, state.get("used_tokens", 0), terminal_status, context)
+        write_report(order, rows, updates, context.ledger.charged, terminal_status, context)
     except BaseException:
         terminal_status = "crashed"
         raise

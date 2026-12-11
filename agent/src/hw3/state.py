@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal
 
 from typing_extensions import TypedDict
 
+from ledger import Ledger
 from tracer import Tracer
 
 
@@ -31,7 +32,7 @@ class RunContext:
     Settings fixed for the whole run, built by the CLI before the graph starts.
     Nodes read them as runtime.context; no node can replace them. The tracer,
     the agent, and the model client are the mutable objects here: every node
-    uses the same instances for the whole run.
+    uses the same instances for the whole run. So is the ledger.
     """
 
     input_dir: Path        # the prepared query set folder, <prepared>/<set>
@@ -52,6 +53,7 @@ class RunContext:
                            # host's trusted operations, and how a model tool call runs
     model_client: Any      # AsyncOpenAI, or a stand-in with the same interface in tests
     tracer: Tracer
+    ledger: Ledger         # the two-phase model call record in Postgres (ledger.py)
 
 
 TerminalStatus = Literal["completed", "budget_exhausted", "max_steps", "crashed"]
@@ -107,8 +109,8 @@ class AgentState(TypedDict):
     # written in the same step (so the same checkpoint) as its evidence update.
     accepted_items: Annotated[list[dict], operator.add]
 
-    # Per run, never reset.
-    used_tokens: Annotated[int, operator.add]
+    # Per run, never reset. (The token charge is not here: the ledger holds
+    # it, because it must count calls a kill made after their checkpoint.)
     step_count: Annotated[int, operator.add]
 
     # Per item. The conversation sent to the model; next_alert replaces it,

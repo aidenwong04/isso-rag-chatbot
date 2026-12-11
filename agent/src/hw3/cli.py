@@ -35,9 +35,11 @@ from jsonschema import Draft202012Validator
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+import psycopg
 from psycopg.conninfo import make_conninfo
 
 from graph import build_graph
+from ledger import Ledger, create_table as create_ledger_table
 from agents import HOST_ONLY, MCPAgent
 from api import load_overlay
 from run import run
@@ -128,7 +130,7 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
     model_client = model_client or default_model_client()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    def context_for(agent) -> RunContext:
+    def context_for(agent, ledger: Ledger) -> RunContext:
         budget = config["budget"]
         return RunContext(
             input_dir=input_dir,
@@ -148,6 +150,7 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
             agent=agent,
             model_client=model_client,
             tracer=Tracer(output_dir / "trace.jsonl", config["run"]["id"]),
+            ledger=ledger,
         )
 
     if kind != "mcp":
@@ -168,9 +171,16 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
             agent = MCPAgent(session, server_name, listed)
             # The checkpoints go to Postgres. setup() makes the checkpoint
             # tables if they do not exist yet; it is safe at every start.
-            async with AsyncPostgresSaver.from_conn_string(conninfo) as saver:
+            # The ledger has its own connection, so its writes never share a
+            # transaction with the saver's. autocommit: each insert commits
+            # at once. If Postgres goes away, the next write raises and the
+            # process exits; the restart reconnects.
+            async with AsyncPostgresSaver.from_conn_string(conninfo) as saver, \
+                    await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as db:
                 await saver.setup()
-                return await run(build_graph(saver), context_for(agent))
+                await create_ledger_table(db)
+                ledger = Ledger(db, config["run"]["id"])
+                return await run(build_graph(saver), context_for(agent, ledger))
 
 
 def main():

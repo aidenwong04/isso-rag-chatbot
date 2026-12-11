@@ -182,12 +182,14 @@ def stop_server(proc: subprocess.Popen) -> None:
 
 
 def drop_checkpoints(run_id: str) -> None:
-    """Deletes one test run's checkpoint thread, so test runs leave Postgres as they found it."""
+    """Deletes one test run's checkpoints and ledger rows, so test runs leave Postgres as they found it."""
     import psycopg
     with psycopg.connect(host="127.0.0.1", port=5432, dbname="hw3", user="agent",
                          password=os.environ["PGPASSWORD"]) as conn:
         for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
             conn.execute(f"delete from {table} where thread_id = %s", (run_id,))
+        if conn.execute("select to_regclass('ledger')").fetchone()[0]:
+            conn.execute("delete from ledger where run_id = %s", (run_id,))
 
 
 def run_host(work: Path, budget: dict | None = None):
@@ -195,7 +197,7 @@ def run_host(work: Path, budget: dict | None = None):
     Starts an MCP server for this run, runs the host against it with a
     temporary config and a run ID of its own (so no test resumes another's
     checkpoints), and stops the server; returns (status, report, trace,
-    evidence dir).
+    ledger rows, evidence dir).
     """
     run_id = f"test-{uuid.uuid4().hex[:12]}"
     runs = work / "runs"
@@ -220,7 +222,35 @@ def run_host(work: Path, budget: dict | None = None):
         drop_checkpoints(run_id)
     report = json.loads((output / "report.json").read_text())
     trace = [json.loads(line) for line in (output / "trace.jsonl").read_text().splitlines()]
-    return status, report, trace, evidence
+    ledger = [json.loads(line) for line in (output / "ledger.jsonl").read_text().splitlines()]
+    return status, report, trace, ledger, evidence
+
+
+def check_ledger(test, ledger, report, trace):
+    """
+    The ledger rules of ledger.schema.json: each line validates; ts never goes
+    down; a call_id has one call_started row and at most one call_finished row
+    after it, with the same attempt; the charge (input + output over
+    call_finished rows) equals report.json used_tokens; and the call_finished
+    rows match the model_call events one to one, by call_id and usage.
+    """
+    validator = Draft202012Validator(json.loads((HW3_SCHEMAS / "ledger.schema.json").read_text()))
+    for row in ledger:
+        test.assertEqual(list(validator.iter_errors(row)), [], row)
+        test.assertEqual(row["run_id"], trace[0]["run_id"])
+    test.assertEqual([r["ts"] for r in ledger], sorted(r["ts"] for r in ledger))
+    started, finished = {}, {}
+    for row in ledger:
+        rows = started if row["status"] == "call_started" else finished
+        test.assertNotIn(row["call_id"], rows, f"second {row['status']} row for {row['call_id']}")
+        if row["status"] == "call_finished":
+            test.assertIn(row["call_id"], started, "call_finished before its call_started")
+            test.assertEqual(row["attempt"], started[row["call_id"]]["attempt"])
+        rows[row["call_id"]] = row
+    charge = sum(r["usage"]["input"] + r["usage"]["output"] for r in finished.values())
+    test.assertEqual(charge, report["budget"]["used_tokens"])
+    calls = {e["call_id"]: e["usage"] for e in trace if e["kind"] == "model_call"}
+    test.assertEqual(calls, {call_id: r["usage"] for call_id, r in finished.items()})
 
 
 def schema(name):
@@ -237,7 +267,7 @@ class FullRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.status, cls.report, cls.trace, cls.evidence = run_host(Path(cls._tmp.name))
+        cls.status, cls.report, cls.trace, cls.ledger, cls.evidence = run_host(Path(cls._tmp.name))
         cls.rows = {r["alert_id"]: r for r in cls.report["alerts"]}
         cls.order = [c["alert_id"] for c in json.loads((PREPARED_DEV / "candidates.json").read_text())]
 
@@ -257,6 +287,10 @@ class FullRun(unittest.TestCase):
         trace_schema = Draft202012Validator(json.loads((HW3_SCHEMAS / "trace.schema.json").read_text()))
         for event in self.trace:
             self.assertEqual(list(trace_schema.iter_errors(event)), [], event)
+
+    def test_ledger(self):
+        """ledger.jsonl follows ledger.schema.json and its rules across lines."""
+        check_ledger(self, self.ledger, self.report, self.trace)
 
     def test_completed_in_frozen_order(self):
         self.assertEqual(self.status, "completed")
@@ -343,7 +377,7 @@ class FullRun(unittest.TestCase):
 class StepLimit(unittest.TestCase):
     def test_max_steps_ends_run_and_settles_leftovers(self):
         with tempfile.TemporaryDirectory() as tmp:
-            status, report, trace, _ = run_host(Path(tmp), {"max_steps": 5})
+            status, report, trace, ledger, _ = run_host(Path(tmp), {"max_steps": 5})
         self.assertEqual(status, "max_steps")
         self.assertEqual(list(schema("report.schema.json").iter_errors(report)), [])
         statuses = [r["status"] for r in report["alerts"]]
@@ -351,6 +385,8 @@ class StepLimit(unittest.TestCase):
         self.assertTrue(all(s == "budget_exhausted" for s in statuses[2:]))
         self.assertTrue(all(r["evidence_update"]["status"] in ("accepted", "skipped") for r in report["alerts"]))
         self.assertEqual(trace[-1]["kind"], "terminal")
+        self.assertEqual(sum(r["status"] == "call_finished" for r in ledger), 5)
+        check_ledger(self, ledger, report, trace)
 
 
 if __name__ == "__main__":

@@ -95,7 +95,6 @@ async def discovery_node(state: AgentState, runtime: Runtime[RunContext]) -> dic
         "alert_list": candidates,
         "report_rows": {c["alert_id"]: build_row(c) for c in candidates},
         "evidence_updates": {},
-        "used_tokens": 0,
         "step_count": 0,
     }
 
@@ -196,7 +195,7 @@ def guard(state: AgentState, runtime: Runtime[RunContext]) -> dict:
 
     if state["step_count"] >= context.max_steps:
         status = "max_steps"
-    elif state["used_tokens"] >= context.token_budget:
+    elif context.ledger.charged >= context.token_budget:
         status = "budget_exhausted"
     else:
         return {}
@@ -220,7 +219,11 @@ async def model_node(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     agent's model-facing tools. A tool call is required, one at a time.
     """
     context = runtime.context
+    alert_id = state["current_alert_id"]
     exposure = exposure_event(state, context)
+    # Committed before the request: a kill from here on leaves an open row,
+    # a possible charge that the budget never counts.
+    call_id = await context.ledger.call_started(alert_id)
     response = await context.model_client.chat.completions.create(
         model=context.model,
         messages=state["message_history"],
@@ -245,12 +248,13 @@ async def model_node(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     details = getattr(response.usage, "prompt_tokens_details", None)
     if details is not None and getattr(details, "cached_tokens", None) is not None:
         usage["cache_read"] = details.cached_tokens
-    context.tracer.emit("model_call", alert_id=state["current_alert_id"], role="agent",
-                        model=context.model, usage=usage)
+    # The ledger row first: a model_call event always has its call_finished row.
+    await context.ledger.call_finished(call_id, alert_id, usage)
+    context.tracer.emit("model_call", alert_id=alert_id, role="agent", model=context.model,
+                        call_id=call_id, usage=usage)
     update = {
         "message_history": [assistant],
         "step_count": 1,
-        "used_tokens": usage["input"] + usage["output"],
     }
     if exposure:
         # Written after the call it belongs to: model_call_step points at it.
