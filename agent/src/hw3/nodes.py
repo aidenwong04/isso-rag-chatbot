@@ -413,8 +413,9 @@ async def dispatcher(state: AgentState, runtime: Runtime[RunContext]) -> dict:
         accepted = accepted_update(outcome.payload["diff"], outcome.payload["checks"],
                                    "One item for the current chunk was appended to the current query packet.")
         emit_update(tracer, alert_id, accepted)
+        item = {"query_id": state["report_rows"][alert_id]["query_id"], **outcome.payload["item"]}
         return {"message_history": [reply], "write_attempted": True,
-                "evidence_updates": {alert_id: accepted}}
+                "evidence_updates": {alert_id: accepted}, "accepted_items": [item]}
 
     # Reads (MCP read/read_neighbors, CodeAct run_python): progress when a new
     # passage was delivered, in the classify phase only.

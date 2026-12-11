@@ -2,30 +2,57 @@ import json
 import time
 from pathlib import Path
 
+
 class Tracer():
-    def __init__(self, output_path):
-        self.run_id = Path(output_path).parent.name
+    """
+    Appends events to trace.jsonl. One run keeps one trace across every
+    restart (HW3 trace invariants 2 and 3): opening an existing trace continues
+    its step numbering and its usage totals from the lines already there, and
+    remembers how many attempts (resume events) and terminal events it holds.
+    """
+
+    def __init__(self, output_path, run_id: str):
+        self.run_id = run_id
         self.step_count = 1
         self.usage = {"input": 0, "output": 0}
-        self.file = open(output_path, mode="w", buffering=1)
+        self.attempts = 0
+        self.terminated = False
+        path = Path(output_path)
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                self.step_count = event["step"] + 1
+                if event["kind"] == "model_call":
+                    for counter, n in event["usage"].items():
+                        self.usage[counter] = self.usage.get(counter, 0) + n
+                elif event["kind"] == "resume":
+                    self.attempts = event["attempt"]
+                elif event["kind"] == "terminal":
+                    self.terminated = True
+        self.file = open(path, mode="a", buffering=1)
 
-    def emit(self, kind, alert_id=None,**fields):
+    def emit(self, kind, alert_id=None, **fields):
         if kind == "model_call":
             # Every counter the call reported, cache_read included, so that
             # usage_total matches the model_call events counter by counter.
             for counter, n in fields["usage"].items():
                 self.usage[counter] = self.usage.get(counter, 0) + n
-    
-        event = {"step":self.step_count,
-                "ts": time.time(),
-                "run_id": self.run_id,
-                "alert_id": alert_id,
-                "kind": kind
-                }
-        for k,v in fields.items():
+
+        event = {"step": self.step_count,
+                 "ts": time.time(),
+                 "run_id": self.run_id,
+                 "alert_id": alert_id,
+                 "kind": kind
+                 }
+        for k, v in fields.items():
             event[k] = v
         if kind == "terminal":
             event["usage_total"] = self.usage.copy()
+            self.terminated = True
+        if kind == "resume":
+            self.attempts = fields["attempt"]
 
         json.dump(event, self.file)
         self.file.write("\n")

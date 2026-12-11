@@ -8,7 +8,9 @@ subprocess on a free local port, with its own temporary runs folder; the
 host connects to it over streamable HTTP, discovers its tools, and runs the
 real graph against the frozen dev inputs, so these tests cover discovery, the
 dispatcher, the server's refusals, phases, settlement, evidence updates, and
-finalize. The server's log is kept in the run's temporary folder.
+finalize. The server's log is kept in the run's temporary folder. The host
+checkpoints to the local Postgres (hw3-pg), so the tests need PGPASSWORD set
+and skip without it; each run uses its own run ID and deletes its checkpoints.
 
 The script gives some items deliberately bad behavior: a host-only control, an
 out-of-scope read, an unknown tool, malformed JSON, a string label, repeated
@@ -18,12 +20,14 @@ line is validated against the HW2 schemas.
 
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,7 +40,10 @@ import cli  # noqa: E402
 
 PREPARED_DEV = REPO_ROOT / "agent" / "prepared" / "dev"
 SCHEMAS = REPO_ROOT / "agent" / "schemas"
-RUN_ID = "test-run"   # the run whose packets restore_packets writes, under <runs>/<run_id>/evidence/
+HW3_SCHEMAS = SCHEMAS / "hw3"   # the HW3 trace adds resume events
+# The local Postgres the host checkpoints to (the hw3-pg container in the HW3
+# README); the password comes from PGPASSWORD, never from this file.
+POSTGRES = '[postgres]\nhost = "127.0.0.1"\nport = 5432\ndatabase = "hw3"\nuser = "agent"\npassword_var = "PGPASSWORD"\n'
 
 
 # --- The scripted model --------------------------------------------------------------
@@ -174,14 +181,25 @@ def stop_server(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+def drop_checkpoints(run_id: str) -> None:
+    """Deletes one test run's checkpoint thread, so test runs leave Postgres as they found it."""
+    import psycopg
+    with psycopg.connect(host="127.0.0.1", port=5432, dbname="hw3", user="agent",
+                         password=os.environ["PGPASSWORD"]) as conn:
+        for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+            conn.execute(f"delete from {table} where thread_id = %s", (run_id,))
+
+
 def run_host(work: Path, budget: dict | None = None):
     """
     Starts an MCP server for this run, runs the host against it with a
-    temporary config, and stops the server; returns (status, report, trace,
+    temporary config and a run ID of its own (so no test resumes another's
+    checkpoints), and stops the server; returns (status, report, trace,
     evidence dir).
     """
+    run_id = f"test-{uuid.uuid4().hex[:12]}"
     runs = work / "runs"
-    evidence = runs / RUN_ID / "evidence"
+    evidence = runs / run_id / "evidence"
     settings = {"max_tokens": 600000, "output_allowance": 1024, "max_steps": 300, "no_progress_limit": 3}
     settings.update(budget or {})
     proc, url = start_server(runs, work / "server.log")
@@ -192,13 +210,14 @@ def run_host(work: Path, budget: dict | None = None):
             '[model]\nprovider = "openai"\nname = "scripted"\ntemperature = 0\n'
             "[budget]\n" + "".join(f"{k} = {v}\n" for k, v in settings.items()) +
             '[agent]\nkind = "mcp"\n'
-            f'[run]\nid = "{RUN_ID}"\n'
+            f'[run]\nid = "{run_id}"\n' + POSTGRES +
             f'[mcp]\nurl = "{url}"\n'
         )
         output = work / "out"
         status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=ScriptedModel()))
     finally:
         stop_server(proc)
+        drop_checkpoints(run_id)
     report = json.loads((output / "report.json").read_text())
     trace = [json.loads(line) for line in (output / "trace.jsonl").read_text().splitlines()]
     return status, report, trace, evidence
@@ -210,6 +229,10 @@ def schema(name):
 
 # --- Tests -------------------------------------------------------------------------------
 
+NEEDS_POSTGRES = unittest.skipUnless(os.environ.get("PGPASSWORD"), "needs the local Postgres (hw3-pg) and PGPASSWORD")
+
+
+@NEEDS_POSTGRES
 class FullRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -231,7 +254,7 @@ class FullRun(unittest.TestCase):
 
     def test_schemas(self):
         self.assertEqual(list(schema("report.schema.json").iter_errors(self.report)), [])
-        trace_schema = schema("trace.schema.json")
+        trace_schema = Draft202012Validator(json.loads((HW3_SCHEMAS / "trace.schema.json").read_text()))
         for event in self.trace:
             self.assertEqual(list(trace_schema.iter_errors(event)), [], event)
 
@@ -316,6 +339,7 @@ class FullRun(unittest.TestCase):
         self.assertEqual(kinds, ["tool_request", "tool_result"] * (len(kinds) // 2))
 
 
+@NEEDS_POSTGRES
 class StepLimit(unittest.TestCase):
     def test_max_steps_ends_run_and_settles_leftovers(self):
         with tempfile.TemporaryDirectory() as tmp:

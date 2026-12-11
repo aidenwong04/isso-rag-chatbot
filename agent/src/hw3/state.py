@@ -102,6 +102,11 @@ class AgentState(TypedDict):
     # skipped). An item is finished exactly when it has one.
     evidence_updates: Annotated[dict[str, dict], insert_once]
 
+    # Per run. Every accepted evidence item, with its query_id, in the order
+    # accepted: the packet state a resume sends to restore_packets. It is
+    # written in the same step (so the same checkpoint) as its evidence update.
+    accepted_items: Annotated[list[dict], operator.add]
+
     # Per run, never reset.
     used_tokens: Annotated[int, operator.add]
     step_count: Annotated[int, operator.add]

@@ -26,7 +26,7 @@ from nodes import (
 from state import AgentState, RunContext
 
 
-def build_graph():
+def build_graph(checkpointer):
     graph = StateGraph(AgentState, context_schema=RunContext)
 
     graph.add_node("discovery", discovery_node)
@@ -42,4 +42,4 @@ def build_graph():
     graph.add_edge("model", "dispatcher")
     graph.add_conditional_edges("dispatcher", dispatcher_router)
 
-    return graph.compile()
+    return graph.compile(checkpointer)

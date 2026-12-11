@@ -13,7 +13,8 @@ Startup, in order: validate the config against
 schemas/hw3/config.interim.schema.json; check the input; connect to the
 already running MCP server at [mcp] url over streamable HTTP; initialize;
 discover its tools with tools/list; offer the model every tool except the
-host-only controls; run the graph inside the open session.
+host-only controls; open the Postgres checkpointer ([postgres], password from
+the environment); run the graph inside the open session.
 Writes report.json and trace.jsonl into --output.
 
 Exit status 0 for every planned ending (completed, budget_exhausted,
@@ -33,6 +34,8 @@ from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.conninfo import make_conninfo
 
 from graph import build_graph
 from agents import HOST_ONLY, MCPAgent
@@ -76,6 +79,22 @@ def default_model_client():
     if not api_key:
         sys.exit("OPENAI_API_KEY not set (shell env or .env file)")
     return AsyncOpenAI(api_key=api_key)
+
+
+def postgres_conninfo(config: dict) -> str:
+    """
+    The Postgres connection string for [postgres]: host, port, database, and
+    user from the config, and the password from the environment variable that
+    password_var names (in the cluster, a Secret sets it). Never logged or
+    printed, because it holds the password. make_conninfo quotes each value,
+    so a password with spaces or symbols cannot break the string.
+    """
+    settings = config["postgres"]
+    password = os.environ.get(settings["password_var"])
+    if not password:
+        sys.exit(f"[postgres] password_var: the environment variable {settings['password_var']} is not set")
+    return make_conninfo(host=settings["host"], port=settings["port"], dbname=settings["database"],
+                         user=settings["user"], password=password)
 
 
 async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
@@ -128,12 +147,14 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
             overlay=overlay,
             agent=agent,
             model_client=model_client,
-            tracer=Tracer(output_dir / "trace.jsonl"),
+            tracer=Tracer(output_dir / "trace.jsonl", config["run"]["id"]),
         )
 
     if kind != "mcp":
         sys.exit(f'[agent] kind {kind!r}: HW3 runs only the MCP agent')
 
+    # Read the password before connecting to anything, so a missing one fails at once.
+    conninfo = postgres_conninfo(config)
     server_name = "isso"
     url = config["mcp"]["url"]
     async with streamable_http_client(url) as (read_stream, write_stream):
@@ -145,7 +166,11 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
                 sys.exit(f"server {server_name!r} does not offer the host-only controls {sorted(missing)}")
             # The model sees every discovered tool except the host-only controls (brief line 147).
             agent = MCPAgent(session, server_name, listed)
-            return await run(build_graph(), context_for(agent))
+            # The checkpoints go to Postgres. setup() makes the checkpoint
+            # tables if they do not exist yet; it is safe at every start.
+            async with AsyncPostgresSaver.from_conn_string(conninfo) as saver:
+                await saver.setup()
+                return await run(build_graph(saver), context_for(agent))
 
 
 def main():
