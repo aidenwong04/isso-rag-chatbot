@@ -1,4 +1,4 @@
-# The agent's dependencies (HW1 and HW2), on top of the API's.
+# The agent's dependencies (HW1, HW2, and HW3), on top of the API's.
 # Kept out of the root requirements.txt, which builds the deployed API image.
 #   env/bin/pip install -r requirements.txt -r agent/requirements.txt
 -r ../requirements.txt
@@ -6,3 +6,7 @@ langgraph==1.2.15
 openai==3.31.0
 # HW2: the MCP server and host. The version staff used (HW2 handout).
 mcp==2.3.0
+# HW3: LangGraph checkpoints in Postgres (PostgresSaver) and the driver for the
+# results table, ledger, and packet state. The versions of the Lecture 10 demo.
+langgraph-checkpoint-postgres==3.2.1
+psycopg[binary]==3.3.9

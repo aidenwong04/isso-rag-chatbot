@@ -4,6 +4,8 @@
 # dependencies. Install with:
 #   env/bin/pip install -r agent/requirements.lock
 # HW2 added mcp==2.3.0 and its dependencies; it changed no earlier pin.
+# HW3 added langgraph-checkpoint-postgres==3.2.1 and psycopg[binary]==3.3.9 and
+# their dependencies; it changed no earlier pin.
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
@@ -40,6 +42,7 @@ langchain-core==1.6.10
 langchain-protocol==0.0.19
 langgraph==1.2.15
 langgraph-checkpoint==4.3.0
+langgraph-checkpoint-postgres==3.2.1
 langgraph-prebuilt==1.1.0
 langgraph-sdk==0.4.7
 langsmith==0.14.8
@@ -54,6 +57,9 @@ ormsgpack==1.12.2
 packaging==26.3
 proto-plus==1.28.4
 protobuf==7.36.1
+psycopg==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.4
 pyasn1==0.6.4
 pyasn1_modules==0.4.2
 pycparser==3.0
