@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 from typing_extensions import TypedDict
 
 from ledger import Ledger
+from store import Store
 from tracer import Tracer
 
 
@@ -54,6 +55,7 @@ class RunContext:
     model_client: Any      # AsyncOpenAI, or a stand-in with the same interface in tests
     tracer: Tracer
     ledger: Ledger         # the two-phase model call record in Postgres (ledger.py)
+    store: Store           # the results table and packet state in Postgres (store.py)
 
 
 TerminalStatus = Literal["completed", "budget_exhausted", "max_steps", "crashed"]
@@ -103,11 +105,6 @@ class AgentState(TypedDict):
     # Per run. One evidence update per finished item (accepted, rejected, or
     # skipped). An item is finished exactly when it has one.
     evidence_updates: Annotated[dict[str, dict], insert_once]
-
-    # Per run. Every accepted evidence item, with its query_id, in the order
-    # accepted: the packet state a resume sends to restore_packets. It is
-    # written in the same step (so the same checkpoint) as its evidence update.
-    accepted_items: Annotated[list[dict], operator.add]
 
     # Per run, never reset. (The token charge is not here: the ledger holds
     # it, because it must count calls a kill made after their checkpoint.)

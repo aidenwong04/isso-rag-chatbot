@@ -40,6 +40,7 @@ from psycopg.conninfo import make_conninfo
 
 from graph import build_graph
 from ledger import Ledger, create_table as create_ledger_table
+from store import Store, create_tables as create_store_tables
 from agents import HOST_ONLY, MCPAgent
 from api import load_overlay
 from run import run
@@ -130,7 +131,7 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
     model_client = model_client or default_model_client()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    def context_for(agent, ledger: Ledger) -> RunContext:
+    def context_for(agent, ledger: Ledger, store: Store) -> RunContext:
         budget = config["budget"]
         return RunContext(
             input_dir=input_dir,
@@ -151,6 +152,7 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
             model_client=model_client,
             tracer=Tracer(output_dir / "trace.jsonl", config["run"]["id"]),
             ledger=ledger,
+            store=store,
         )
 
     if kind != "mcp":
@@ -179,8 +181,10 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
                     await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as db:
                 await saver.setup()
                 await create_ledger_table(db)
+                await create_store_tables(db)
                 ledger = Ledger(db, config["run"]["id"])
-                return await run(build_graph(saver), context_for(agent, ledger))
+                store = Store(db, config["run"]["id"])
+                return await run(build_graph(saver), context_for(agent, ledger, store))
 
 
 def main():

@@ -8,9 +8,10 @@ CLI's open MCP session. Each start of the process is one attempt of the run
 checkpoint and does one of three things:
 
   no checkpoint       a new run: the graph starts from its first node
-  unfinished          a resume: the server gets the run's accepted packets and
-                      current item back, and the graph continues from the
-                      checkpoint (work after it can repeat)
+  unfinished          a resume: the server gets the run's accepted packets
+                      (from Postgres) and current item back, and the graph
+                      continues from the checkpoint. Work after it can repeat,
+                      except settled items: the results table keeps them.
   finished            nothing to run: only a run killed after its last
                       checkpoint but before finalize still needs finalize
 
@@ -31,27 +32,33 @@ from state import RunContext
 SUPERSTEPS_PER_MODEL_CALL = 10
 
 
-def next_alert_id(state: dict, candidates: list[dict]) -> str | None:
-    """The item the run works on next: the current one, else the first unfinished one."""
-    if state.get("current_alert_id") and state["current_alert_id"] not in state.get("evidence_updates", {}):
-        return state["current_alert_id"]
-    done = state.get("evidence_updates", {})
+def next_alert_id(state: dict, candidates: list[dict], settled: dict) -> str | None:
+    """
+    The item the run works on next: the current one, else the first one that
+    is unfinished. Finished means settled in the checkpoint or in the results
+    table (an attempt can settle an item and die before its checkpoint).
+    """
+    done = set(state.get("evidence_updates", {})) | set(settled)
+    current = state.get("current_alert_id")
+    if current and current not in done:
+        return current
     return next((c["alert_id"] for c in candidates if c["alert_id"] not in done), None)
 
 
 async def restore_server(state: dict, context: RunContext) -> None:
     """
-    Puts the MCP server back where the checkpoint says the run is: the run's
-    accepted packets, then the current item and phase. A restarted server
-    knows none of this, and the agent process may have died mid-item.
+    Puts the MCP server back where the run is: the run's accepted packets
+    from Postgres (packet_items), then the current item and phase from the
+    checkpoint, unless that item is already settled. A restarted server knows
+    none of this, and the agent process may have died mid-item.
     """
     controller = context.agent.controller
     restored = await controller.restore_packets(context.run_id, context.query_set,
-                                                state.get("accepted_items", []))
+                                                await context.store.packet_items())
     if not restored.ok:
         raise RuntimeError(f"restore_packets({context.run_id!r}) failed on resume: {restored.error}")
     alert_id = state.get("current_alert_id")
-    if alert_id and alert_id not in state.get("evidence_updates", {}):
+    if alert_id and alert_id not in state.get("evidence_updates", {}) and alert_id not in context.store.settled:
         for phase in ("classify", "evidence") if state.get("phase") == "evidence" else ("classify",):
             started = await controller.set_alert(alert_id, phase)
             if not started.ok:
@@ -81,9 +88,10 @@ async def run(app, context: RunContext) -> str:
             return state.get("terminal_status") or "completed"
 
         await context.ledger.begin_attempt(tracer.attempts + 1)
+        await context.store.load()
         tracer.emit("resume", attempt=tracer.attempts + 1,
                     checkpoint_id=None if new_run else snapshot.config["configurable"]["checkpoint_id"],
-                    next_alert_id=None if finished else next_alert_id(state, candidates))
+                    next_alert_id=None if finished else next_alert_id(state, candidates, context.store.settled))
 
         last_state = state
         if not finished:
@@ -99,7 +107,7 @@ async def run(app, context: RunContext) -> str:
         terminal_status = last_state.get("terminal_status") or "crashed"
         # No model call comes after this, so the export holds the whole ledger.
         await context.ledger.export(context.output_dir / "ledger.jsonl")
-        finalize(last_state, terminal_status, context)
+        await finalize(last_state, terminal_status, context)
         return terminal_status
     finally:
         tracer.close()

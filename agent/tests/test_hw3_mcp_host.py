@@ -28,6 +28,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "agent" / "src" / "hw3"))
 
 import cli  # noqa: E402
+import store  # noqa: E402
 
 PREPARED_DEV = REPO_ROOT / "agent" / "prepared" / "dev"
 SCHEMAS = REPO_ROOT / "agent" / "schemas"
@@ -181,23 +183,39 @@ def stop_server(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+class SimulatedKill(Exception):
+    """Raised where a kill would land, to test what the next attempt does."""
+
+
+def leaves(e: BaseException) -> list[BaseException]:
+    """The exceptions inside nested exception groups (the MCP client's task group wraps errors)."""
+    if isinstance(e, BaseExceptionGroup):
+        return [x for sub in e.exceptions for x in leaves(sub)]
+    return [e]
+
+
 def drop_checkpoints(run_id: str) -> None:
-    """Deletes one test run's checkpoints and ledger rows, so test runs leave Postgres as they found it."""
+    """Deletes one test run's checkpoints, ledger, results, and packet items, so test runs leave Postgres as they found it."""
     import psycopg
     with psycopg.connect(host="127.0.0.1", port=5432, dbname="hw3", user="agent",
                          password=os.environ["PGPASSWORD"]) as conn:
         for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
             conn.execute(f"delete from {table} where thread_id = %s", (run_id,))
-        if conn.execute("select to_regclass('ledger')").fetchone()[0]:
-            conn.execute("delete from ledger where run_id = %s", (run_id,))
+        for table in ("ledger", "results", "packet_items"):
+            if conn.execute("select to_regclass(%s)", (table,)).fetchone()[0]:
+                conn.execute(f"delete from {table} where run_id = %s", (run_id,))
 
 
-def run_host(work: Path, budget: dict | None = None):
+def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: bool = False):
     """
     Starts an MCP server for this run, runs the host against it with a
     temporary config and a run ID of its own (so no test resumes another's
     checkpoints), and stops the server; returns (status, report, trace,
     ledger rows, evidence dir).
+
+    crash_after_first_accept: the first attempt crashes right after the first
+    accepted item is committed to Postgres (results row and packet item), so
+    before that step's checkpoint; a second attempt then resumes the run.
     """
     run_id = f"test-{uuid.uuid4().hex[:12]}"
     runs = work / "runs"
@@ -216,7 +234,22 @@ def run_host(work: Path, budget: dict | None = None):
             f'[mcp]\nurl = "{url}"\n'
         )
         output = work / "out"
-        status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=ScriptedModel()))
+        model = ScriptedModel()
+        if crash_after_first_accept:
+            settle = store.Store.settle
+
+            async def settle_then_crash(self, alert_id, row, update, item=None):
+                await settle(self, alert_id, row, update, item)
+                if item is not None:
+                    raise SimulatedKill(alert_id)
+
+            with mock.patch.object(store.Store, "settle", settle_then_crash):
+                try:
+                    asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=model))
+                except BaseException as e:
+                    if not any(isinstance(x, SimulatedKill) for x in leaves(e)):
+                        raise
+        status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=model))
     finally:
         stop_server(proc)
         drop_checkpoints(run_id)
@@ -386,6 +419,28 @@ class StepLimit(unittest.TestCase):
         self.assertTrue(all(r["evidence_update"]["status"] in ("accepted", "skipped") for r in report["alerts"]))
         self.assertEqual(trace[-1]["kind"], "terminal")
         self.assertEqual(sum(r["status"] == "call_finished" for r in ledger), 5)
+        check_ledger(self, ledger, report, trace)
+
+
+@NEEDS_POSTGRES
+class SettledBeforeCheckpoint(unittest.TestCase):
+    """A kill after an item is committed to Postgres but before its checkpoint (brief, "The packet state")."""
+
+    def test_settled_item_is_not_redone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, report, trace, ledger, evidence = run_host(Path(tmp), crash_after_first_accept=True)
+            packets = [item for path in sorted(evidence.glob("*.json"))
+                       for item in json.loads(path.read_text())["items"]]
+        self.assertEqual(status, "completed")
+        resumes = [i for i, e in enumerate(trace) if e["kind"] == "resume"]
+        self.assertEqual(len(resumes), 2)
+        crashed = next(r["alert_id"] for r in report["alerts"] if r["evidence_update"]["status"] == "accepted")
+        # The second attempt makes no model call for the item the first one committed.
+        self.assertFalse([e for e in trace[resumes[1]:] if e["kind"] == "model_call" and e["alert_id"] == crashed])
+        ids = [r["alert_id"] for r in report["alerts"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        accepted = sorted(r["chunk_id"] for r in report["alerts"] if r["evidence_update"]["status"] == "accepted")
+        self.assertEqual(sorted(item["chunk_id"] for item in packets), accepted)
         check_ledger(self, ledger, report, trace)
 
 

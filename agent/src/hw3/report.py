@@ -133,14 +133,15 @@ def write_report(alert_order, rows, updates, used_tokens, terminal_status, conte
         f.write("\n")
 
 
-def finalize(state, terminal_status, context, error=None):
+async def finalize(state, terminal_status, context, error=None):
     """
     The end of a run: called once, by the attempt that ends it (completed,
     budget_exhausted, or max_steps). A crashed or killed attempt never calls
     it, so the next attempt can resume. In order:
       1. settle every row still pending, with its state_change event
-      2. give every item without an evidence update a skipped one, with its event
-      3. write report.json
+      2. give every item without an evidence update a skipped one, with its
+         event, and commit each such leftover item to the results table
+      3. write report.json from the results table (brief, "The results table")
       4. write the terminal event, always last
     """
     tracer = context.tracer
@@ -157,9 +158,13 @@ def finalize(state, terminal_status, context, error=None):
         if alert_id not in updates:
             update = updates[alert_id] = leftover_update(row, terminal_status)
             emit_update(tracer, alert_id, update)
+        if alert_id not in context.store.settled:
+            await context.store.settle(alert_id, rows[alert_id], updates[alert_id])
 
     try:
-        write_report(order, rows, updates, context.ledger.charged, terminal_status, context)
+        settled = context.store.settled
+        write_report(order, {a: settled[a][0] for a in order}, {a: settled[a][1] for a in order},
+                     context.ledger.charged, terminal_status, context)
     except BaseException:
         terminal_status = "crashed"
         raise

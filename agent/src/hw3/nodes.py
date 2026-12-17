@@ -21,6 +21,8 @@ Progress, per phase (the counter resets on progress and on a phase change):
 A refused classify also counts toward classify_attempts, a hard cap per item.
 """
 
+import functools
+import inspect
 import json
 from typing import Literal
 
@@ -58,6 +60,54 @@ def proposal_key(arguments: dict) -> str:
 def finished(state: AgentState) -> bool:
     """An item is finished exactly when it has its evidence update."""
     return state.get("current_alert_id") in state.get("evidence_updates", {})
+
+
+def restored(state: AgentState, store, alert_id: str) -> tuple[dict, dict]:
+    """
+    A settled item taken back from the results table, as (report_rows,
+    evidence_updates) for the graph state. The row goes back only while the
+    checkpoint still has it pending: a row classified in an earlier step is
+    already final there, and report_rows settles each row once.
+    """
+    row, update = store.settled[alert_id]
+    rows = {alert_id: row} if state["report_rows"][alert_id]["status"] == "pending" else {}
+    return rows, {alert_id: update}
+
+
+def settles(node):
+    """
+    Wraps a node that can settle items (next_alert, guard, dispatcher) so that
+    every item it settles is committed to Postgres before the node returns:
+    the results row, and for an accepted update its packet item, in one
+    transaction (store.py). The node has already written the item's trace
+    events, so a kill after them but before the commit leaves only events
+    that a later attempt repeats.
+
+    Before the node runs: if the current item was settled in Postgres by an
+    attempt that was killed before this step's checkpoint, the node does not
+    run again. The item comes back from the results table, and the router
+    moves on to the next item, so a settled item is never redone.
+    """
+    @functools.wraps(node)
+    async def wrapped(state: AgentState, runtime: Runtime[RunContext]) -> dict:
+        store = runtime.context.store
+        alert_id = state.get("current_alert_id")
+        if alert_id and alert_id not in state.get("evidence_updates", {}) and alert_id in store.settled:
+            rows, updates = restored(state, store, alert_id)
+            return {"report_rows": rows, "evidence_updates": updates}
+
+        update = node(state, runtime)
+        if inspect.isawaitable(update):
+            update = await update
+        item = update.pop("packet_item", None)
+        for settled_id, evidence_update in update.get("evidence_updates", {}).items():
+            if settled_id in store.settled:
+                continue   # restored from the results table, not settled here
+            row = update.get("report_rows", {}).get(settled_id) or state["report_rows"][settled_id]
+            accepted = item if evidence_update["status"] == "accepted" else None
+            await store.settle(settled_id, row, evidence_update, accepted)
+        return update
+    return wrapped
 
 
 def route(runtime: Runtime[RunContext], state: AgentState, decision: str, by: str, **fields) -> str:
@@ -101,6 +151,7 @@ async def discovery_node(state: AgentState, runtime: Runtime[RunContext]) -> dic
 
 # --- next_alert ------------------------------------------------------------------------
 
+@settles
 async def next_alert(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     """
     Starts the next unfinished item in frozen order: set_alert(classify), then
@@ -116,6 +167,13 @@ async def next_alert(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     for candidate in state["alert_list"]:
         alert_id = candidate["alert_id"]
         if alert_id in done:
+            continue
+        if alert_id in context.store.settled:
+            # Settled by an attempt killed before its checkpoint: taken from
+            # the results table, never redone.
+            rows, updates = restored(state, context.store, alert_id)
+            rows_out.update(rows)
+            updates_out.update(updates)
             continue
 
         outcome = await controller.set_alert(alert_id, "classify")
@@ -164,6 +222,7 @@ def next_alert_router(state: AgentState, runtime: Runtime[RunContext]) -> Litera
 
 # --- guard -------------------------------------------------------------------------------
 
+@settles
 def guard(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     """
     Runs before every model call. No progress ends the current item; the step
@@ -271,6 +330,7 @@ def tool_reply(call_id: str, content: str) -> dict:
     return {"role": "tool", "tool_call_id": call_id, "content": content}
 
 
+@settles
 async def dispatcher(state: AgentState, runtime: Runtime[RunContext]) -> dict:
     """
     Handles the model's reply, which must be exactly one tool call to an
@@ -417,9 +477,10 @@ async def dispatcher(state: AgentState, runtime: Runtime[RunContext]) -> dict:
         accepted = accepted_update(outcome.payload["diff"], outcome.payload["checks"],
                                    "One item for the current chunk was appended to the current query packet.")
         emit_update(tracer, alert_id, accepted)
+        # packet_item is not graph state: @settles commits it with the results row.
         item = {"query_id": state["report_rows"][alert_id]["query_id"], **outcome.payload["item"]}
         return {"message_history": [reply], "write_attempted": True,
-                "evidence_updates": {alert_id: accepted}, "accepted_items": [item]}
+                "evidence_updates": {alert_id: accepted}, "packet_item": item}
 
     # Reads (MCP read/read_neighbors, CodeAct run_python): progress when a new
     # passage was delivered, in the classify phase only.
