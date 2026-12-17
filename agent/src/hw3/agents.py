@@ -18,6 +18,8 @@ CodeActAgent lives in codeact.py.
 import json
 from dataclasses import dataclass, field
 
+from mcp_link import CONNECT_TIMEOUT_SECONDS
+
 # Server controls only the host calls. Never offered to the model; the
 # dispatcher refuses them by name if the model asks anyway (brief line 183).
 HOST_ONLY = frozenset({"set_alert", "restore_packets"})
@@ -69,14 +71,73 @@ def backend_error_kind(msg: str) -> tuple[str, str | None]:
 
 # --- Controllers ----------------------------------------------------------------------
 
-class MCPController:
-    """The host's operations, as calls to the MCP server."""
+READ_TOOLS = ("read", "read_neighbors")
 
-    def __init__(self, session):
-        self.session = session
+
+def successful_reads(message_history: list[dict]) -> list[tuple[str, dict]]:
+    """
+    The item's successful read calls, from its conversation (the checkpoint's
+    message_history): each read tool call whose reply is a JSON result. A
+    refused call's reply is plain text.
+    """
+    replies = {m.get("tool_call_id"): m.get("content") for m in message_history if m.get("role") == "tool"}
+    reads = []
+    for message in message_history:
+        for call in message.get("tool_calls") or []:
+            name = call["function"]["name"]
+            if name not in READ_TOOLS:
+                continue
+            try:
+                ok = isinstance(json.loads(replies.get(call["id"]) or ""), dict)
+                arguments = json.loads(call["function"]["arguments"])
+            except json.JSONDecodeError:
+                continue
+            if ok:
+                reads.append((name, arguments))
+    return reads
+
+
+class MCPController:
+    """
+    The host's operations, as calls to the MCP server through an MCPLink.
+    It remembers what it last set on the server (the current item, the
+    phases set for it, and the item's successful reads), so that refill() can
+    put the same on a restarted server before the link retries the call that
+    failed. The reads matter: the server accepts classify evidence only from
+    chunks it has shown the model for this item, and set_alert(classify)
+    starts that record empty.
+    """
+
+    def __init__(self, link):
+        self.link = link
+        self.alert_id: str | None = None
+        self.phases: list[str] = []
+        self.reads: list[tuple[str, dict]] = []   # (tool, arguments) of this item's successful reads
+        self.run: tuple | None = None   # (run_id, query_set, packet_items) once a run is loaded
+
+    def track_run(self, run_id: str, query_set: str, packet_items) -> None:
+        """packet_items: an async callable returning the run's accepted items (Store.packet_items)."""
+        self.run = (run_id, query_set, packet_items)
+        self.link.refill = self.refill
+
+    async def refill(self) -> None:
+        """Puts the run's packets and the current item back on a new server (brief, "The packet state")."""
+        run_id, query_set, packet_items = self.run
+        calls = [("restore_packets", {"run_id": run_id, "query_set": query_set, "items": await packet_items()})]
+        if self.alert_id is not None:
+            # classify, then the reads again (the server's shown set), then
+            # evidence: set_alert(evidence) keeps the shown set.
+            calls.append(("set_alert", {"alert_id": self.alert_id, "phase": "classify"}))
+            calls += self.reads
+            if "evidence" in self.phases:
+                calls.append(("set_alert", {"alert_id": self.alert_id, "phase": "evidence"}))
+        for name, arguments in calls:
+            result = await self.link.call_tool_once(name, arguments, timeout=CONNECT_TIMEOUT_SECONDS)
+            if result.is_error:
+                raise RuntimeError(f"refill: {name} refused: {result.content[0].text if result.content else ''}")
 
     async def call(self, name: str, arguments: dict) -> Outcome:
-        result = await self.session.call_tool(name, arguments)
+        result = await self.link.call_tool(name, arguments)
         if result.is_error:
             text = result.content[0].text if result.content else f"Error executing tool {name}"
             kind, by = mcp_error_kind(name, text)
@@ -87,7 +148,15 @@ class MCPController:
         return Outcome(True, payload=payload)
 
     async def set_alert(self, alert_id: str, phase: str) -> Outcome:
-        return await self.call("set_alert", {"alert_id": alert_id, "phase": phase})
+        outcome = await self.call("set_alert", {"alert_id": alert_id, "phase": phase})
+        if not outcome.ok:
+            # A refused set_alert clears the server's item, so there is nothing to refill.
+            self.alert_id, self.phases, self.reads = None, [], []
+        elif alert_id != self.alert_id or phase == "classify":
+            self.alert_id, self.phases, self.reads = alert_id, [phase], []
+        elif phase not in self.phases:
+            self.phases.append(phase)
+        return outcome
 
     async def current_item(self) -> Outcome:
         return await self.call("current_item", {})
@@ -139,9 +208,9 @@ class MCPAgent:
     kind = "mcp"
     via = "mcp"
 
-    def __init__(self, session, server_name: str, listed_tools):
+    def __init__(self, link, server_name: str, listed_tools):
         self.server_name = server_name
-        self.controller = MCPController(session)
+        self.controller = MCPController(link)
         offered = [t for t in listed_tools if t.name not in HOST_ONLY]
         self.tool_names = frozenset(t.name for t in offered)
         self.tool_defs = [{"type": "function",
@@ -165,9 +234,10 @@ class MCPAgent:
     async def execute(self, name: str, arguments: dict, state: dict) -> Outcome:
         """Every model tool goes to the server (brief line 148)."""
         outcome = await self.controller.call(name, arguments)
-        if outcome.ok and name in ("read", "read_neighbors"):
+        if outcome.ok and name in READ_TOOLS:
             outcome.delivered = {chunk["chunk_id"] for chunk in outcome.payload.get("chunks", [])}
+            self.controller.reads.append((name, arguments))
         return outcome
 
     async def close(self) -> None:
-        """The CLI's async with blocks close the session and stop the server."""
+        """The CLI's async with block closes the link."""

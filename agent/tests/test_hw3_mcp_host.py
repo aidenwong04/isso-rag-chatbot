@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -38,6 +39,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "agent" / "src" / "hw3"))
 
 import cli  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import mcp_link  # noqa: E402
 import store  # noqa: E402
 
 PREPARED_DEV = REPO_ROOT / "agent" / "prepared" / "dev"
@@ -146,6 +149,12 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def server_command(runs: Path, port: int) -> list[str]:
+    return [str(REPO_ROOT / "env" / "bin" / "python"), str(REPO_ROOT / "agent" / "src" / "hw3" / "mcp_server.py"),
+            "--prepared-dir", str(REPO_ROOT / "agent" / "prepared"), "--runs-dir", str(runs),
+            "--host", "127.0.0.1", "--port", str(port)]
+
+
 def start_server(runs: Path, log: Path, timeout: float = 15.0) -> tuple[subprocess.Popen, str]:
     """
     Starts the real MCP server on a free local port, writing packets under
@@ -155,11 +164,7 @@ def start_server(runs: Path, log: Path, timeout: float = 15.0) -> tuple[subproce
     """
     port = free_port()
     with open(log, "w") as out:
-        proc = subprocess.Popen(
-            [str(REPO_ROOT / "env" / "bin" / "python"), str(REPO_ROOT / "agent" / "src" / "hw3" / "mcp_server.py"),
-             "--prepared-dir", str(REPO_ROOT / "agent" / "prepared"), "--runs-dir", str(runs),
-             "--host", "127.0.0.1", "--port", str(port)],
-            stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(server_command(runs, port), stdout=out, stderr=subprocess.STDOUT)
     deadline = time.monotonic() + timeout
     while True:
         if proc.poll() is not None:
@@ -206,7 +211,8 @@ def drop_checkpoints(run_id: str) -> None:
                 conn.execute(f"delete from {table} where run_id = %s", (run_id,))
 
 
-def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: bool = False):
+def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: bool = False,
+             restart_server_at_call: int | None = None, crash_after_call_finished: int | None = None):
     """
     Starts an MCP server for this run, runs the host against it with a
     temporary config and a run ID of its own (so no test resumes another's
@@ -216,6 +222,14 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
     crash_after_first_accept: the first attempt crashes right after the first
     accepted item is committed to Postgres (results row and packet item), so
     before that step's checkpoint; a second attempt then resumes the run.
+
+    crash_after_call_finished: the first attempt crashes right after that
+    model call's call_finished row is committed, before its model_call event
+    is written; a second attempt then resumes the run.
+
+    restart_server_at_call: at that model call, the MCP server is killed and a
+    new one starts on the same port, as a new MCP Pod behind the same Service;
+    the reply's tool call then reaches a server that knows nothing.
     """
     run_id = f"test-{uuid.uuid4().hex[:12]}"
     runs = work / "runs"
@@ -223,6 +237,7 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
     settings = {"max_tokens": 600000, "output_allowance": 1024, "max_steps": 300, "no_progress_limit": 3}
     settings.update(budget or {})
     proc, url = start_server(runs, work / "server.log")
+    servers = [proc]
     try:
         config = work / "config.toml"
         config.write_text(
@@ -235,6 +250,34 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
         )
         output = work / "out"
         model = ScriptedModel()
+        if restart_server_at_call is not None:
+            reply = model.create
+            port = int(url.rsplit(":", 1)[1].split("/")[0])
+
+            async def create_then_restart(*args, **kwargs):
+                response = await reply(*args, **kwargs)
+                if model.calls == restart_server_at_call:
+                    servers[-1].kill()
+                    servers[-1].wait()
+                    with open(work / "server-restarted.log", "w") as out:
+                        servers.append(subprocess.Popen(server_command(runs, port), stdout=out,
+                                                        stderr=subprocess.STDOUT))
+                return response
+            model.chat.completions.create = create_then_restart
+        if crash_after_call_finished is not None:
+            finish = ledger_module.Ledger.call_finished
+
+            async def finish_then_crash(self, call_id, alert_id, usage):
+                await finish(self, call_id, alert_id, usage)
+                if self.calls == crash_after_call_finished and self.attempt == 1:
+                    raise SimulatedKill(call_id)
+
+            with mock.patch.object(ledger_module.Ledger, "call_finished", finish_then_crash):
+                try:
+                    asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=model))
+                except BaseException as e:
+                    if not any(isinstance(x, SimulatedKill) for x in leaves(e)):
+                        raise
         if crash_after_first_accept:
             settle = store.Store.settle
 
@@ -251,7 +294,8 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
                         raise
         status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=model))
     finally:
-        stop_server(proc)
+        for server in servers:
+            stop_server(server)
         drop_checkpoints(run_id)
     report = json.loads((output / "report.json").read_text())
     trace = [json.loads(line) for line in (output / "trace.jsonl").read_text().splitlines()]
@@ -439,6 +483,134 @@ class SettledBeforeCheckpoint(unittest.TestCase):
         self.assertFalse([e for e in trace[resumes[1]:] if e["kind"] == "model_call" and e["alert_id"] == crashed])
         ids = [r["alert_id"] for r in report["alerts"]]
         self.assertEqual(len(ids), len(set(ids)))
+        accepted = sorted(r["chunk_id"] for r in report["alerts"] if r["evidence_update"]["status"] == "accepted")
+        self.assertEqual(sorted(item["chunk_id"] for item in packets), accepted)
+        check_ledger(self, ledger, report, trace)
+
+
+class TwoHostsOneServer(unittest.TestCase):
+    """Two hosts on one MCP server at once (two runs) keep their own run and item."""
+
+    def test_sessions_are_isolated(self):
+        candidates = json.loads((PREPARED_DEV / "candidates.json").read_text())
+        # Two items with different chunks, so current_item tells them apart.
+        first = candidates[0]
+        second = next(c for c in candidates if c["chunk_id"] != first["chunk_id"])
+        alerts = [first["alert_id"], second["alert_id"]]
+
+        async def scenario(url):
+            async with mcp_link.MCPLink(url) as a, mcp_link.MCPLink(url) as b:
+                for link, run_id in ((a, "run-a"), (b, "run-b")):
+                    result = await link.call_tool("restore_packets", {"run_id": run_id, "query_set": "dev", "items": []})
+                    self.assertFalse(result.is_error, result)
+                await a.call_tool("set_alert", {"alert_id": alerts[0], "phase": "classify"})
+                await b.call_tool("set_alert", {"alert_id": alerts[1], "phase": "classify"})
+                seen_a = (await a.call_tool("current_item", {})).structured_content["chunk_id"]
+                seen_b = (await b.call_tool("current_item", {})).structured_content["chunk_id"]
+                return seen_a, seen_b
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, url = start_server(Path(tmp) / "runs", Path(tmp) / "server.log")
+            try:
+                seen = asyncio.run(scenario(url))
+            finally:
+                stop_server(proc)
+        self.assertEqual(seen, (first["chunk_id"], second["chunk_id"]))
+
+
+class EndedSessions(unittest.TestCase):
+    """The server drops the Backend of each session the SDK has ended."""
+
+    def test_forget_ended_sessions(self):
+        sys.path.insert(0, str(REPO_ROOT / "agent" / "src" / "hw3"))
+        import mcp_server
+        manager = SimpleNamespace(_server_instances={"live": object()})
+        with mock.patch.object(mcp_server, "mcp", SimpleNamespace(session_manager=manager)), \
+                mock.patch.dict(mcp_server._sessions, {"live": "backend-1", "ended": "backend-2"}, clear=True):
+            mcp_server.forget_ended_sessions()
+            self.assertEqual(dict(mcp_server._sessions), {"live": "backend-1"})
+
+    def test_sdk_still_has_the_session_table(self):
+        """forget_ended_sessions reads a private SDK field; an SDK upgrade that renames it fails here."""
+        import mcp_server
+        mcp_server.mcp.streamable_http_app()
+        self.assertIsInstance(mcp_server.mcp.session_manager._server_instances, dict)
+
+
+class SilentServer(unittest.TestCase):
+    """A server that accepts connections but never answers must not hang the link."""
+
+    def test_connect_gives_up(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        held = []
+        threading.Thread(target=lambda: [held.append(listener.accept()) for _ in range(5)], daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+
+        async def connect():
+            async with mcp_link.MCPLink(url):
+                pass
+
+        start = time.monotonic()
+        with mock.patch.object(mcp_link, "CONNECT_TIMEOUT_SECONDS", 1):
+            with self.assertRaises(ConnectionError):
+                asyncio.run(connect())
+        self.assertLess(time.monotonic() - start, 5)
+        listener.close()
+
+    def test_reconnect_keeps_its_limit(self):
+        """ServerLost comes at RECONNECT_LIMIT_SECONDS, even when one connect attempt alone would take longer."""
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        held = []
+        threading.Thread(target=lambda: [held.append(listener.accept()) for _ in range(10)], daemon=True).start()
+        link = mcp_link.MCPLink(f"http://127.0.0.1:{listener.getsockname()[1]}/mcp")
+        start = time.monotonic()
+        with mock.patch.object(mcp_link, "RECONNECT_LIMIT_SECONDS", 2):
+            with self.assertRaises(mcp_link.ServerLost):
+                asyncio.run(link._reconnect())
+        self.assertLess(time.monotonic() - start, 3)
+        listener.close()
+
+
+@NEEDS_POSTGRES
+class FinishedBeforeTraced(unittest.TestCase):
+    """A kill after a call_finished row is committed but before its model_call event is written."""
+
+    def test_missing_model_call_event_is_written_from_the_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, report, trace, ledger, _ = run_host(Path(tmp), crash_after_call_finished=5)
+        self.assertEqual(status, "completed")
+        recovered = [e for e in trace if e["kind"] == "model_call" and e.get("recovered_from") == "ledger"]
+        self.assertEqual([e["call_id"] for e in recovered], ["a1-call-5"])
+        # Written before the second attempt's resume event: it belongs to attempt 1.
+        second_resume = [i for i, e in enumerate(trace) if e["kind"] == "resume"][1]
+        self.assertEqual(trace[second_resume - 1]["call_id"], "a1-call-5")
+        check_ledger(self, ledger, report, trace)
+
+
+@NEEDS_POSTGRES
+class MCPServerRestart(unittest.TestCase):
+    """The MCP Pod is deleted mid-run (brief, "The packet state"): reconnect, refill, retry."""
+
+    def test_run_continues_on_a_new_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, clean, *_ = run_host(Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp:
+            status, report, trace, ledger, evidence = run_host(Path(tmp), restart_server_at_call=12)
+            packets = [item for path in sorted(evidence.glob("*.json"))
+                       for item in json.loads(path.read_text())["items"]]
+        self.assertEqual(status, "completed")
+        # One attempt: the agent process never restarted.
+        self.assertEqual(sum(e["kind"] == "resume" for e in trace), 1)
+        reconnects = [e for e in trace if e.get("node") == "mcp_reconnect"]
+        self.assertEqual(len(reconnects), 1)
+        self.assertTrue(reconnects[0]["restored_phases"])
+        key = lambda rep: [(r["alert_id"], r["status"], r["label"], r["evidence_update"]["status"])
+                           for r in rep["alerts"]]
+        self.assertEqual(key(report), key(clean))
         accepted = sorted(r["chunk_id"] for r in report["alerts"] if r["evidence_update"]["status"] == "accepted")
         self.assertEqual(sorted(item["chunk_id"] for item in packets), accepted)
         check_ledger(self, ledger, report, trace)

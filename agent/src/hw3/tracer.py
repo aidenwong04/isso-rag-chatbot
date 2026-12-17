@@ -17,6 +17,7 @@ class Tracer():
         self.usage = {"input": 0, "output": 0}
         self.attempts = 0
         self.terminated = False
+        self.call_ids: set[str] = set()   # call_id of every model_call event so far
         path = Path(output_path)
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():
@@ -25,6 +26,7 @@ class Tracer():
                 event = json.loads(line)
                 self.step_count = event["step"] + 1
                 if event["kind"] == "model_call":
+                    self.call_ids.add(event.get("call_id"))
                     for counter, n in event["usage"].items():
                         self.usage[counter] = self.usage.get(counter, 0) + n
                 elif event["kind"] == "resume":
@@ -35,6 +37,7 @@ class Tracer():
 
     def emit(self, kind, alert_id=None, **fields):
         if kind == "model_call":
+            self.call_ids.add(fields.get("call_id"))
             # Every counter the call reported, cache_read included, so that
             # usage_total matches the model_call events counter by counter.
             for counter, n in fields["usage"].items():

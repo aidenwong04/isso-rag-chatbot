@@ -24,6 +24,7 @@ the process exits non-zero and Kubernetes starts the next attempt.
 
 import json
 
+from agents import successful_reads
 from report import finalize
 from state import RunContext
 
@@ -53,16 +54,13 @@ async def restore_server(state: dict, context: RunContext) -> None:
     none of this, and the agent process may have died mid-item.
     """
     controller = context.agent.controller
-    restored = await controller.restore_packets(context.run_id, context.query_set,
-                                                await context.store.packet_items())
-    if not restored.ok:
-        raise RuntimeError(f"restore_packets({context.run_id!r}) failed on resume: {restored.error}")
     alert_id = state.get("current_alert_id")
     if alert_id and alert_id not in state.get("evidence_updates", {}) and alert_id not in context.store.settled:
-        for phase in ("classify", "evidence") if state.get("phase") == "evidence" else ("classify",):
-            started = await controller.set_alert(alert_id, phase)
-            if not started.ok:
-                raise RuntimeError(f"set_alert({alert_id!r}, {phase!r}) failed on resume: {started.error}")
+        controller.alert_id = alert_id
+        controller.phases = ["classify", "evidence"] if state.get("phase") == "evidence" else ["classify"]
+        controller.reads = successful_reads(state.get("message_history", []))
+    # The same refill as after an MCP server restart: packets, item, reads.
+    await controller.refill()
 
 
 async def run(app, context: RunContext) -> str:
@@ -87,8 +85,23 @@ async def run(app, context: RunContext) -> str:
             # Finished and finalized before: nothing to add to the trace or report.
             return state.get("terminal_status") or "completed"
 
+        # A kill can land after a call_finished row is committed but before
+        # its model_call event is written. The event belongs to the killed
+        # attempt, so it is written now, before this attempt's resume event:
+        # every call_finished row then has its model_call event.
+        for call_id, alert_id, usage in await context.ledger.finished_calls():
+            if call_id not in tracer.call_ids:
+                tracer.emit("model_call", alert_id=alert_id, role="agent", model=context.model,
+                            call_id=call_id, usage=usage, recovered_from="ledger")
         await context.ledger.begin_attempt(tracer.attempts + 1)
         await context.store.load()
+        # From here on, a restarted MCP server is refilled with this run's
+        # packets and current item before the failed call is retried.
+        controller = context.agent.controller
+        controller.track_run(context.run_id, context.query_set, context.store.packet_items)
+        controller.link.on_reconnect = lambda attempts, waited: tracer.emit(
+            "state_change", alert_id=controller.alert_id, node="mcp_reconnect",
+            reconnect_attempts=attempts, waited_s=round(waited, 1), restored_phases=list(controller.phases))
         tracer.emit("resume", attempt=tracer.attempts + 1,
                     checkpoint_id=None if new_run else snapshot.config["configurable"]["checkpoint_id"],
                     next_alert_id=None if finished else next_alert_id(state, candidates, context.store.settled))

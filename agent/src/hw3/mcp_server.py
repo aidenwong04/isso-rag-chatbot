@@ -36,6 +36,7 @@ Open design questions:
 """
 
 import argparse
+import copy
 import logging
 import sys
 from pathlib import Path
@@ -44,6 +45,7 @@ from typing import TypedDict
 from pydantic import StrictInt
 
 from mcp.server import MCPServer                       # the SDK's main server class
+from mcp.server.mcpserver import Context               # the request's session, for per-session state
 from mcp.server.mcpserver.exceptions import ToolError  # raised when a tool refuses
 
 from api import Backend
@@ -52,8 +54,50 @@ log = logging.getLogger("isso-mcp")
 
 mcp = MCPServer("isso")
 
-# The server's one Backend, created and verified in main() before serving.
+# The server's verified Backend, created in main() before serving. Tools never
+# use it directly: it is the template for each session's own Backend.
 _backend: Backend | None = None
+
+# One Backend per MCP session (one per host connection). Each holds its own
+# run and current item, so two hosts on this server at once (for example two
+# query-set runs) can never act on each other's item or write into each
+# other's packets. A copy shares the template's verified, read-only inputs
+# (candidates, chunks, queries) and starts with no run and no item, as a
+# restarted server does: the host's refill (restore_packets, set_alert) sets
+# both. Sessions are told apart by the mcp-session-id header, which this
+# server assigns at initialize and checks on every later request (the SDK
+# refuses an unknown one). Each copy is small: it holds only per-run and
+# per-item fields of its own.
+_sessions: dict[str, Backend] = {}
+
+
+def forget_ended_sessions() -> None:
+    """
+    Drops the Backends of sessions the SDK has ended (a client DELETE, or its
+    idle timeout), so a long-lived server does not keep one per connection
+    forever. The SDK has no session-end callback; its session manager's table
+    of live sessions (a private field, mcp pinned in requirements.lock) is the
+    record. Called whenever a new session appears, which is when entries grow.
+    """
+    try:
+        live = mcp.session_manager._server_instances
+    except (AttributeError, RuntimeError):   # stdio: no session manager, one client
+        return
+    for session_id in [sid for sid in _sessions if sid not in live]:
+        del _sessions[session_id]
+
+
+def backend(ctx: Context) -> Backend:
+    """The Backend of the session that sent this request."""
+    session_id = (ctx.headers or {}).get("mcp-session-id", "no-session")   # no header: stdio, one client
+    session_backend = _sessions.get(session_id)
+    if session_backend is None:
+        forget_ended_sessions()
+        session_backend = copy.copy(_backend)
+        session_backend.run_id, session_backend.evidence_dir = None, None
+        session_backend._clear_item()   # fresh per-item fields, never the template's
+        _sessions[session_id] = session_backend
+    return session_backend
 
 # --- Result shapes -----------------------------------------------------------------
 # One TypedDict per tool result. The SDK turns a tool's return annotation into
@@ -164,9 +208,9 @@ def unwrap(result: dict, shape: type):
 @mcp.tool(description=(
     "HOST-ONLY control, never offered to the model. Selects the current item (an alert_id from the frozen candidate lists) and phase ('classify' or 'evidence'). Every other tool acts on the item set here. A refused call clears the current item."
 ))
-def set_alert(alert_id: str, phase: str) -> AlertResult:
+def set_alert(alert_id: str, phase: str, ctx: Context) -> AlertResult:
     """Host-only: selects the current item and phase. Never offered to the model."""
-    result = _backend.set_alert(alert_id, phase)
+    result = backend(ctx).set_alert(alert_id, phase)
     return unwrap(result, AlertResult)
 
 
@@ -186,9 +230,9 @@ class RestoreItem(TypedDict):
     "the run's accepted state on a resume. Called at each start of a run and after "
     "a server restart, before any item. Clears the current item."
 ))
-def restore_packets(run_id: str, query_set: str, items: list[RestoreItem]) -> RestoreResult:
+def restore_packets(run_id: str, query_set: str, items: list[RestoreItem], ctx: Context) -> RestoreResult:
     """Host-only: makes the run's packets equal its accepted state."""
-    result = _backend.restore_packets(query_set, run_id, [dict(i) for i in items])
+    result = backend(ctx).restore_packets(query_set, run_id, [dict(i) for i in items])
     return unwrap(result, RestoreResult)
 
 
@@ -197,27 +241,27 @@ def restore_packets(run_id: str, query_set: str, items: list[RestoreItem]) -> Re
 @mcp.tool(description=(
     "Show the passage you are judging: the question, its audience, the target chunk id, and the ids of the question's candidate passages."
 ))
-def current_item() -> CurrentItemResult:
+def current_item(ctx: Context) -> CurrentItemResult:
     """The question, audience, target chunk ID, and the question's candidate IDs."""
-    result = _backend.current_item()
+    result = backend(ctx).current_item()
     return unwrap(result, CurrentItemResult)
 
 
 @mcp.tool(description=(
     "Show one chunk: its text, heading, breadcrumb, and audience. Only the question's candidate chunks and their immediate neighbors can be read; any other id is refused."
 ))
-def read(chunk_id: str) -> ChunksResult:
+def read(chunk_id: str, ctx: Context) -> ChunksResult:
     """Canonical text and metadata for an allowed chunk."""
-    result = _backend.read(chunk_id)
+    result = backend(ctx).read(chunk_id)
     return unwrap(result, ChunksResult)
 
 
 @mcp.tool(description=(
     'Show the chunks just before and after a chunk on the same page, for context that was cut off. Only neighbors you are allowed to read are returned, and the result says if any were left out. Neighbors of a neighbor cannot be read.'
 ))
-def read_neighbors(chunk_id: str) -> ChunksResult:
+def read_neighbors(chunk_id: str, ctx: Context) -> ChunksResult:
     """The allowed frozen neighbors of an allowed chunk."""
-    result = _backend.read_neighbors(chunk_id)
+    result = backend(ctx).read_neighbors(chunk_id)
     return unwrap(result, ChunksResult)
 
 
@@ -227,27 +271,27 @@ def read_neighbors(chunk_id: str) -> ChunksResult:
 # StrictInt: the SDK validates arguments with pydantic, which would otherwise
 # turn "1", 1.0, and True into 1 before the Backend sees them. The HW1
 # contract (brief line 200) accepts only the integer 0 or 1.
-def classify(label: StrictInt, rationale: str, evidence: list[str]) -> ClassifyResult:
+def classify(label: StrictInt, rationale: str, evidence: list[str], ctx: Context) -> ClassifyResult:
     """Checks a proposed label; the host decides whether to accept it."""
-    result = _backend.classify(label, rationale, evidence)
+    result = backend(ctx).classify(label, rationale, evidence)
     return unwrap(result, ClassifyResult)
 
 
 @mcp.tool(description=(
     'Show the evidence already collected for this question. Only allowed in the evidence phase.'
 ))
-def read_packet() -> PacketResult:
+def read_packet(ctx: Context) -> PacketResult:
     """The current question's evidence packet (evidence phase only)."""
-    result = _backend.read_packet()
+    result = backend(ctx).read_packet()
     return unwrap(result, PacketResult)
 
 
 @mcp.tool(description=(
     "Add one quote from the target passage to this question's evidence. The quote must be copied exactly, character for character, from the target passage's text, and be at most 600 characters. Source and URL are filled in for you. Only allowed in the evidence phase, once per passage."
 ))
-def write_evidence(quote: str) -> EvidenceResult:
+def write_evidence(quote: str, ctx: Context) -> EvidenceResult:
     """Writes the current chunk's evidence item if every check passes (evidence phase only)."""
-    result = _backend.write_evidence(quote)
+    result = backend(ctx).write_evidence(quote)
     return unwrap(result, EvidenceResult)
 
 

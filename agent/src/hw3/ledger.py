@@ -113,6 +113,13 @@ class Ledger:
         await record_call_finished(self.conn, self.run_id, call_id, alert_id, self.attempt, usage)
         self.charged += usage["input"] + usage["output"]
 
+    async def finished_calls(self) -> list[tuple[str, str, dict]]:
+        """(call_id, alert_id, usage) of every call_finished row of the run, in order."""
+        cursor = await self.conn.execute(
+            "SELECT call_id, alert_id, usage FROM ledger WHERE run_id = %s AND status = 'call_finished' ORDER BY ts",
+            (self.run_id,))
+        return await cursor.fetchall()
+
     async def export(self, path: Path) -> None:
         """
         Writes ledger.jsonl: every row of the run, all attempts, in the order

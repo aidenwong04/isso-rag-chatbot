@@ -32,13 +32,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 import psycopg
 from psycopg.conninfo import make_conninfo
 
 from graph import build_graph
+from mcp_link import MCPLink
 from ledger import Ledger, create_table as create_ledger_table
 from store import Store, create_tables as create_store_tables
 from agents import HOST_ONLY, MCPAgent
@@ -162,29 +161,29 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
     conninfo = postgres_conninfo(config)
     server_name = "isso"
     url = config["mcp"]["url"]
-    async with streamable_http_client(url) as (read_stream, write_stream):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            listed = (await session.list_tools()).tools
-            missing = HOST_ONLY - {t.name for t in listed}
-            if missing:
-                sys.exit(f"server {server_name!r} does not offer the host-only controls {sorted(missing)}")
-            # The model sees every discovered tool except the host-only controls (brief line 147).
-            agent = MCPAgent(session, server_name, listed)
-            # The checkpoints go to Postgres. setup() makes the checkpoint
-            # tables if they do not exist yet; it is safe at every start.
-            # The ledger has its own connection, so its writes never share a
-            # transaction with the saver's. autocommit: each insert commits
-            # at once. If Postgres goes away, the next write raises and the
-            # process exits; the restart reconnects.
-            async with AsyncPostgresSaver.from_conn_string(conninfo) as saver, \
-                    await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as db:
-                await saver.setup()
-                await create_ledger_table(db)
-                await create_store_tables(db)
-                ledger = Ledger(db, config["run"]["id"])
-                store = Store(db, config["run"]["id"])
-                return await run(build_graph(saver), context_for(agent, ledger, store))
+    # The link survives an MCP server restart: it reconnects, refills the
+    # server, and retries the call (mcp_link.py).
+    async with MCPLink(url) as link:
+        listed = (await link.list_tools()).tools
+        missing = HOST_ONLY - {t.name for t in listed}
+        if missing:
+            sys.exit(f"server {server_name!r} does not offer the host-only controls {sorted(missing)}")
+        # The model sees every discovered tool except the host-only controls (brief line 147).
+        agent = MCPAgent(link, server_name, listed)
+        # The checkpoints go to Postgres. setup() makes the checkpoint
+        # tables if they do not exist yet; it is safe at every start.
+        # The ledger has its own connection, so its writes never share a
+        # transaction with the saver's. autocommit: each insert commits
+        # at once. If Postgres goes away, the next write raises and the
+        # process exits; the restart reconnects.
+        async with AsyncPostgresSaver.from_conn_string(conninfo) as saver, \
+                await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as db:
+            await saver.setup()
+            await create_ledger_table(db)
+            await create_store_tables(db)
+            ledger = Ledger(db, config["run"]["id"])
+            store = Store(db, config["run"]["id"])
+            return await run(build_graph(saver), context_for(agent, ledger, store))
 
 
 def main():
