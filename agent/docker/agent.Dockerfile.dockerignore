@@ -1,0 +1,11 @@
+# Build context for agent.Dockerfile. The Dockerfile copies only what it
+# needs; this keeps secrets and bulk out of what is sent to the builder.
+# Allowlist: ignore everything, then let in only the copied paths.
+*
+!agent/requirements.lock
+!agent/schemas/hw3/
+!agent/src/hw1/tools.py
+!agent/src/hw1/workspace.py
+!agent/src/hw3/
+**/__pycache__/
+**/*.pyc
