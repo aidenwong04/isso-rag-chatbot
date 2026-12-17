@@ -3,6 +3,11 @@ cli - the HW3 agent's command line (copied from HW2; MCP agent only).
 
     agent/isso-agent-hw3 --input agent/prepared/dev --output agent/runs/hw3-dev \
         --config configs/hw3.toml
+    agent/isso-agent-hw3 --config configs/hw3.toml --test-get-file <path>
+    agent/isso-agent-hw3 --config configs/hw3.toml --test-access-host <host:port>
+
+The two test commands are sandbox checks (probes.py): they validate the
+config, try one action, and exit; no model, Postgres, or MCP call.
 
 --input is a prepared query set folder (<prepared>/<set>). The host reads only
 its candidates.json (IDs) and the frozen manifest's hash and corpus version,
@@ -41,6 +46,7 @@ from mcp_link import MCPLink
 from ledger import Ledger, create_table as create_ledger_table
 from store import Store, create_tables as create_store_tables
 from agents import HOST_ONLY, MCPAgent
+import probes
 from api import load_overlay
 from run import run
 from state import RunContext
@@ -188,11 +194,33 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--input", type=Path, required=True, help="prepared query set folder, e.g. agent/prepared/dev")
+    parser.add_argument("--input", type=Path, help="prepared query set folder, e.g. agent/prepared/dev")
     parser.add_argument("--output", type=Path,
                         help="folder for report.json and trace.jsonl (default: agent/runs/hw3-<config>-<set>)")
     parser.add_argument("--config", type=Path, required=True, help="TOML config, e.g. configs/hw3.toml")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--test-get-file", metavar="PATH",
+                       help="sandbox test: read PATH; prints denied:/allowed: (no run)")
+    tests.add_argument("--test-access-host", metavar="HOST:PORT",
+                       help=f"sandbox test: connect to HOST:PORT within {probes.CONNECT_TIMEOUT_SECONDS:g}s; "
+                            "prints denied:/allowed: (no run)")
     args = parser.parse_args()
+
+    if args.test_get_file is not None or args.test_access_host is not None:
+        if args.input is not None or args.output is not None:
+            parser.error("--test-get-file and --test-access-host take no --input or --output")
+        if args.test_access_host is not None:
+            try:
+                probes.parse_target(args.test_access_host)
+            except ValueError as e:
+                parser.error(f"--test-access-host: {e}")
+        load_config(args.config)
+        if args.test_get_file is not None:
+            sys.exit(probes.test_get_file(args.test_get_file))
+        sys.exit(probes.test_access_host(args.test_access_host))
+
+    if args.input is None:
+        parser.error("--input is required for a run")
     output = args.output or RUNS_DIR / f"hw3-{args.config.stem}-{args.input.name}"
 
     status = asyncio.run(run_agent(args.input, output, args.config))
