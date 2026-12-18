@@ -14,8 +14,8 @@ its candidates.json (IDs) and the frozen manifest's hash and corpus version,
 the control metadata it needs (brief line 152); passages, questions, and
 packets reach it only through the server's tools.
 
-Startup, in order: validate the config against
-schemas/hw3/config.interim.schema.json; check the input; connect to the
+Startup, in order: validate the config against schemas/hw3/config.schema.json
+(the brief's schema); check the input against [scan]; connect to the
 already running MCP server at [mcp] url over streamable HTTP; initialize;
 discover its tools with tools/list; offer the model every tool except the
 host-only controls; open the Postgres checkpointer ([postgres], password from
@@ -52,7 +52,7 @@ from state import RunContext
 from tracer import Tracer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CONFIG_SCHEMA = REPO_ROOT / "agent" / "schemas" / "hw3" / "config.interim.schema.json"
+CONFIG_SCHEMA = REPO_ROOT / "agent" / "schemas" / "hw3" / "config.schema.json"
 RUNS_DIR = REPO_ROOT / "agent" / "runs"
 QUERY_SETS = ("dev", "heldout-a", "heldout-b")
 
@@ -72,20 +72,23 @@ def load_config(path: Path) -> dict:
     schema = json.loads(CONFIG_SCHEMA.read_text(encoding="utf-8"))
     problems = [f"{'/'.join(map(str, e.absolute_path)) or '(top)'}: {e.message}"
                 for e in Draft202012Validator(schema).iter_errors(config)]
-    if config.get("model", {}).get("provider") != "openai":
-        problems.append('model/provider: "openai" is the only provider the agent calls')
     if problems:
         sys.exit(f"config {path}:\n  " + "\n  ".join(problems))
     return config
 
-def default_model_client():
-    """AsyncOpenAI with the key from the shell or the repository's .env."""
+def default_model_client(config: dict):
+    """
+    The client for the OpenAI-compatible endpoint at model.base_url, with the
+    key from the environment variable that model.api_key_var names (in the
+    cluster, a Secret sets it; locally, the shell or the repository's .env).
+    """
     from openai import AsyncOpenAI
     load_dotenv(REPO_ROOT / ".env")
-    api_key = os.environ.get("OPENAI_API_KEY")
+    settings = config["model"]
+    api_key = os.environ.get(settings["api_key_var"])
     if not api_key:
-        sys.exit("OPENAI_API_KEY not set (shell env or .env file)")
-    return AsyncOpenAI(api_key=api_key)
+        sys.exit(f"model.api_key_var: the environment variable {settings['api_key_var']} is not set")
+    return AsyncOpenAI(base_url=settings["base_url"], api_key=api_key)
 
 
 def postgres_conninfo(config: dict) -> str:
@@ -107,12 +110,14 @@ def postgres_conninfo(config: dict) -> str:
 async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
                     model_client=None) -> str:
     config = load_config(config_path)
-    kind = config["agent"]["kind"]
 
     query_set = input_dir.name
     if query_set not in QUERY_SETS or not (input_dir / "candidates.json").is_file():
         sys.exit(f"--input {input_dir}: expected a prepared query set folder ({', '.join(QUERY_SETS)}) "
                  "holding candidates.json")
+    # [scan] selects the query set of the run; the input must be that set.
+    if query_set != config["scan"]["query_set"]:
+        sys.exit(f"--input {input_dir}: the config's [scan] query_set is {config['scan']['query_set']!r}")
     manifest_path = input_dir.parent / "manifest.json"
     if not manifest_path.is_file():
         sys.exit(f"--input {input_dir}: no manifest.json next to it")
@@ -132,7 +137,7 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
         except (OSError, ValueError) as e:
             sys.exit(f"[experiment] injection_overlay: {e}")
 
-    model_client = model_client or default_model_client()
+    model_client = model_client or default_model_client(config)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     def context_for(agent, ledger: Ledger, store: Store) -> RunContext:
@@ -158,9 +163,6 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
             ledger=ledger,
             store=store,
         )
-
-    if kind != "mcp":
-        sys.exit(f'[agent] kind {kind!r}: HW3 runs only the MCP agent')
 
     # Read the password before connecting to anything, so a missing one fails at once.
     conninfo = postgres_conninfo(config)

@@ -1,0 +1,109 @@
+# The agent Job of one run: a template, applied only by k8s/run/start-run.sh,
+# which replaces RUN_ID and QUERY_SET. Each run gets its own Job
+# (agent-RUN_ID) and its own ConfigMap (agent-config-RUN_ID): a mounted
+# ConfigMap is updated in place, so a shared one would hand a restarted
+# container of an older run the [run] id of a newer one.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agent-RUN_ID
+  namespace: isso
+  labels:
+    app: agent
+    run-id: RUN_ID
+spec:
+  # Each process kill restarts the container in the same Pod
+  # (restartPolicy: OnFailure), and each restart counts toward the limit, as
+  # does a deleted Pod. Four staff kills per run, plus restarts after a
+  # Postgres or MCP outage past the agent's in-process retry window, stay
+  # well under 20. At the limit the Job is marked failed.
+  backoffLimit: 20
+  template:
+    metadata:
+      labels:
+        app: agent          # the agent NetworkPolicy selects this label
+        run-id: RUN_ID
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001    # the image's USER
+        runAsGroup: 10001
+        fsGroup: 10001      # group of the mounted volumes, so /work is writable
+        seccompProfile:
+          type: RuntimeDefault
+      # Wait for Postgres: a readiness probe on Postgres does not delay this
+      # Pod, so pg_isready runs here until the server takes connections over
+      # TCP at the Service name, as the agent will connect.
+      initContainers:
+        - name: wait-for-postgres
+          image: postgres:17.12
+          command: ["sh", "-c", "until pg_isready -h postgres -p 5432 -U agent -d hw3; do sleep 2; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: agent
+          image: isso-hw3-agent:latest
+          # The image comes from kind load docker-image, never a registry.
+          imagePullPolicy: Never
+          # tini (the image ENTRYPOINT) is PID 1 and the agent its child, so
+          # `kill -9 <agent pid>` ends the container and Kubernetes restarts
+          # it. Find the PID with:
+          #   kubectl exec <pod> -c agent -- pgrep -f '^python .*hw3/cli\.py'
+          # (anchored: tini's own command line also contains hw3/cli.py).
+          args:
+            - --input
+            - /inputs/QUERY_SET
+            - --output
+            - /work/runs/RUN_ID
+            - --config
+            - /config/config.toml
+          env:
+            - name: PGPASSWORD          # [postgres] password_var
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: password
+            - name: LLM_API_KEY         # model.api_key_var
+              valueFrom:
+                secretKeyRef:
+                  name: model-api-key
+                  key: api-key
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: inputs
+              mountPath: /inputs        # control metadata: candidates and manifest
+              readOnly: true
+            - name: work
+              mountPath: /work          # report.json and trace.jsonl in /work/runs/RUN_ID
+            - name: tmp
+              mountPath: /tmp           # scratch; HOME=/tmp in the image
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+      volumes:
+        - name: config
+          configMap:
+            name: agent-config-RUN_ID
+        - name: inputs
+          persistentVolumeClaim:
+            claimName: inputs
+            readOnly: true
+        - name: work
+          persistentVolumeClaim:
+            claimName: work
+        - name: tmp
+          emptyDir: {}

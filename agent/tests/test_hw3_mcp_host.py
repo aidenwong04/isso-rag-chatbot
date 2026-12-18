@@ -262,11 +262,11 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
     try:
         config = work / "config.toml"
         config.write_text(
-            '[scan]\ncorpus_version = "f186563d6a1e"\nk = 3\n'
-            '[model]\nprovider = "openai"\nname = "scripted"\ntemperature = 0\n'
+            '[scan]\ncorpus_version = "f186563d6a1e"\nk = 3\nquery_set = "dev"\n'
+            '[model]\nprovider = "openai-compatible"\nbase_url = "http://unused.invalid/v1"\n'
+            'name = "scripted"\napi_key_var = "UNUSED_KEY"\ntemperature = 0\n'
             "[budget]\n" + "".join(f"{k} = {v}\n" for k, v in settings.items()) +
-            '[agent]\nkind = "mcp"\n'
-            f'[run]\nid = "{run_id}"\n' + POSTGRES +
+            f'[run]\nid = "{run_id}"\n[checkpoint]\ndurability = "sync"\n' + POSTGRES +
             f'[mcp]\nurl = "{url}"\n'
         )
         output = work / "out"
@@ -389,7 +389,8 @@ def check_ledger(test, ledger, report, trace):
 
 
 def schema(name):
-    return Draft202012Validator(json.loads((SCHEMAS / name).read_text()))
+    """A validator for one of the brief's HW3 schemas."""
+    return Draft202012Validator(json.loads((HW3_SCHEMAS / name).read_text()))
 
 
 # --- Tests -------------------------------------------------------------------------------

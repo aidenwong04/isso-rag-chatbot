@@ -1,0 +1,38 @@
+# The cluster config for the dev query set. The three configs in this
+# folder are identical except for [scan] (copied unchanged from scan/dev.toml)
+# and [run] id, which k8s/run/start-run.sh writes from HW3_RUN_ID at each run.
+
+[scan]
+corpus_version = "f186563d6a1e"
+k = 3
+query_set = "dev"
+
+[model]
+provider = "openai-compatible"
+base_url = "https://api.openai.com/v1"   # until the switch to the university endpoint
+name = "gpt-4.1-mini-2025-04-14"
+api_key_var = "LLM_API_KEY"              # set from the Secret model-api-key; never the key
+temperature = 0
+
+[budget]
+max_tokens = 600000
+output_allowance = 1024
+max_steps = 300
+no_progress_limit = 3
+classify_attempts = 3   # refused classify proposals allowed per item (extra setting)
+
+[run]
+id = "set-by-start-run"
+
+[checkpoint]
+durability = "sync"     # each checkpoint is written before the next step starts
+
+[postgres]
+host = "postgres"       # the headless Service of the Postgres StatefulSet
+port = 5432
+database = "hw3"
+user = "agent"
+password_var = "PGPASSWORD" # set from the Secret postgres; never the password
+
+[mcp]
+url = "http://mcp:8000/mcp"

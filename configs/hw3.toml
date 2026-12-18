@@ -1,16 +1,18 @@
-# The HW3 agent's local configuration, started from configs/mcp.toml (HW2).
-# It follows the interim schema agent/schemas/hw3/config.interim.schema.json.
-# The final HW3 schema (agent/schemas/hw3/config.schema.json) also needs
-# [checkpoint] and the new [model] keys; the [scan] blocks
-# to copy in are in configs/hw3/scan/.
+# The HW3 agent's local configuration: the dev query set against the local
+# Postgres container (hw3-pg) and an MCP server started by hand. It follows
+# agent/schemas/hw3/config.schema.json, like the cluster configs in
+# configs/hw3/, which differ only in [postgres] host and [mcp] url.
 
 [scan]
 corpus_version = "f186563d6a1e"
 k = 3
+query_set = "dev"
 
 [model]
-provider = "openai"
+provider = "openai-compatible"
+base_url = "https://api.openai.com/v1"   # until the switch to the university endpoint
 name = "gpt-4.1-mini-2025-04-14"
+api_key_var = "OPENAI_API_KEY"           # the name of the variable, never the key
 temperature = 0
 
 [budget]
@@ -20,18 +22,18 @@ max_steps = 300
 no_progress_limit = 3
 classify_attempts = 3   # refused classify proposals allowed per item (extra setting)
 
-[agent]
-kind = "mcp"
-
 [run]
-id = "local-dev"   # in the cluster, written from HW3_RUN_ID at each run
+id = "local-dev"
+
+[checkpoint]
+durability = "sync"     # each checkpoint is written before the next step starts
 
 [postgres]
-host = "127.0.0.1"          # the local hw3-pg container; in the cluster, the Service name postgres
+host = "127.0.0.1"
 port = 5432
 database = "hw3"
 user = "agent"
-password_var = "PGPASSWORD" # the name of the environment variable that holds the password, never the password
+password_var = "PGPASSWORD" # the name of the variable, never the password
 
 [mcp]
-url = "http://127.0.0.1:8000/mcp"   # a server started by hand; in the cluster, http://mcp:8000/mcp
+url = "http://127.0.0.1:8000/mcp"

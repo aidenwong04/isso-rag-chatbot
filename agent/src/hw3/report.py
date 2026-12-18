@@ -112,6 +112,7 @@ def overlay_record(overlay: dict | None) -> dict:
 def write_report(alert_order, rows, updates, used_tokens, terminal_status, context):
     alerts = [{**rows[alert_id], "evidence_update": updates[alert_id]} for alert_id in alert_order]
     report = {
+        "run_id": context.run_id,   # [run] id of the config: the checkpoint thread_id
         "target": {
             "corpus_sha256": CORPUS_SHA256,
             "query_set": context.query_set,
