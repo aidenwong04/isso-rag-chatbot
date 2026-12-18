@@ -19,6 +19,7 @@ line is validated against the HW2 schemas.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -361,6 +362,19 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
     return status, report, trace, ledger, evidence
 
 
+def check_tool_pairs(test, trace):
+    """
+    Trace invariant 6: inside an attempt, each tool_request is immediately
+    followed by its tool_result. Only a kill can end an attempt between the
+    two, so the next line is then the next attempt's resume.
+    """
+    for request, after in zip(trace, trace[1:] + [None]):
+        if request["kind"] != "tool_request" or after is None or after["kind"] == "resume":
+            continue
+        test.assertEqual((after["kind"], after.get("tool")), ("tool_result", request["tool"]),
+                         f"step {request['step']}: tool_request {request['tool']} is followed by {after['kind']}")
+
+
 def check_ledger(test, ledger, report, trace):
     """
     The ledger rules of ledger.schema.json: each line validates; ts never goes
@@ -614,6 +628,7 @@ class PostgresRestart(unittest.TestCase):
         self.assertEqual([e["attempt"] for e in trace if e["kind"] == "resume"], [1])
         reconnects = [e for e in trace if e.get("node") == "postgres_reconnect"]
         self.assertEqual([e["reconnect_attempts"] for e in reconnects], [4])
+        check_tool_pairs(self, trace)
         finished = {r["call_id"] for r in ledger if r["status"] == "call_finished"}
         self.assertEqual({r["call_id"] for r in ledger}, finished, "a model call was left open")
         self.assertEqual(len(report["alerts"]), 30)
@@ -733,42 +748,60 @@ class RetrySemantics(unittest.TestCase):
         self.assertEqual(calls["n"], 1)
 
 
+@contextlib.contextmanager
+def silent_server():
+    """
+    The URL of a server that accepts connections and never answers. The
+    accept loop ends quietly when the listener closes, and the held
+    connections are closed with it.
+    """
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    held = []
+
+    def accept_all():
+        try:
+            while True:
+                held.append(listener.accept()[0])
+        except OSError:
+            pass                               # the listener closed
+
+    thread = threading.Thread(target=accept_all, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+    finally:
+        listener.close()
+        thread.join(timeout=5)
+        for conn in held:
+            conn.close()
+
+
 class SilentServer(unittest.TestCase):
     """A server that accepts connections but never answers must not hang the link."""
 
     def test_connect_gives_up(self):
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        held = []
-        threading.Thread(target=lambda: [held.append(listener.accept()) for _ in range(5)], daemon=True).start()
-        url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
-
-        async def connect():
+        async def connect(url):
             async with mcp_link.MCPLink(url):
                 pass
 
-        start = time.monotonic()
-        with mock.patch.object(mcp_link, "CONNECT_TIMEOUT_SECONDS", 1):
-            with self.assertRaises(ConnectionError):
-                asyncio.run(connect())
-        self.assertLess(time.monotonic() - start, 5)
-        listener.close()
+        with silent_server() as url:
+            start = time.monotonic()
+            with mock.patch.object(mcp_link, "CONNECT_TIMEOUT_SECONDS", 1):
+                with self.assertRaises(ConnectionError):
+                    asyncio.run(connect(url))
+            self.assertLess(time.monotonic() - start, 5)
 
     def test_reconnect_keeps_its_limit(self):
         """ServerLost comes at RECONNECT_LIMIT_SECONDS, even when one connect attempt alone would take longer."""
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        held = []
-        threading.Thread(target=lambda: [held.append(listener.accept()) for _ in range(10)], daemon=True).start()
-        link = mcp_link.MCPLink(f"http://127.0.0.1:{listener.getsockname()[1]}/mcp")
-        start = time.monotonic()
-        with mock.patch.object(mcp_link, "RECONNECT_LIMIT_SECONDS", 2):
-            with self.assertRaises(mcp_link.ServerLost):
-                asyncio.run(link._reconnect())
-        self.assertLess(time.monotonic() - start, 3)
-        listener.close()
+        with silent_server() as url:
+            link = mcp_link.MCPLink(url)
+            start = time.monotonic()
+            with mock.patch.object(mcp_link, "RECONNECT_LIMIT_SECONDS", 2):
+                with self.assertRaises(mcp_link.ServerLost):
+                    asyncio.run(link._reconnect())
+            self.assertLess(time.monotonic() - start, 3)
 
 
 @NEEDS_POSTGRES
@@ -804,6 +837,10 @@ class MCPServerRestart(unittest.TestCase):
         reconnects = [e for e in trace if e.get("node") == "mcp_reconnect"]
         self.assertEqual(len(reconnects), 1)
         self.assertTrue(reconnects[0]["restored_phases"])
+        # The reconnect happened inside the failed tool call; it is written
+        # after that call's tool_result, never between request and result.
+        check_tool_pairs(self, trace)
+        self.assertEqual(trace[trace.index(reconnects[0]) - 1]["kind"], "tool_result")
         key = lambda rep: [(r["alert_id"], r["status"], r["label"], r["evidence_update"]["status"])
                            for r in rep["alerts"]]
         self.assertEqual(key(report), key(clean))
