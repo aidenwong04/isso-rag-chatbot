@@ -1,0 +1,101 @@
+# Postgres: the four durable stores of a run (checkpoints, results, ledger,
+# packet state). A StatefulSet, apart from the agent Job, so a kill of the
+# agent never stops the database, and a delete of the Postgres Pod brings
+# back postgres-0 on the same PVC (data-postgres-0).
+#
+# The password comes from the Secret "postgres" (key "password"), made by
+# hand from an environment variable before the apply; see README.md. The
+# agent reads the same Secret as PGPASSWORD.
+
+# Headless Service: the DNS name "postgres" resolves straight to the Pod's
+# address, which is new after each Pod delete. The agent connects again by
+# name and so finds the new Pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres     # the headless Service above
+  replicas: 1               # one Pod: postgres-0
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres       # the Service and the agent NetworkPolicy select this label
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17.12
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            # Read on the first start only, to create the role and the
+            # database. On a restart the data directory already exists.
+            - name: POSTGRES_USER
+              value: agent
+            - name: POSTGRES_DB
+              value: hw3
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: password
+            # A subdirectory of the mount, so initdb finds an empty
+            # directory even if the volume root holds other entries
+            # (lost+found on some storage).
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          # Checked over TCP, as the agent connects. During initdb the
+          # entrypoint runs a temporary server on the Unix socket only, so
+          # a socket check would pass before the real server is up.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "agent", "-d", "hw3"]
+            initialDelaySeconds: 3
+            periodSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "agent", "-d", "hw3"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+  # One claim per Pod, kept after a Pod delete: the StatefulSet mounts the
+  # same claim, data-postgres-0, on the new Pod.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

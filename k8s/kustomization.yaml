@@ -1,0 +1,15 @@
+# The main HW3 stack: kubectl apply -k k8s/
+# The agent Job (k8s/run/agent-job.yaml) and the test Pod
+# (k8s/agent-test-pod.yaml) stay outside it: each run needs its own run ID.
+# So does the loader Pod (k8s/input-loader.yaml), used once to copy the
+# inputs onto the input claim.
+# The Secrets stay outside it too: they are made from environment variables,
+# so no committed file holds a value.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: isso
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - volumes.yaml
+  - mcp.yaml

@@ -1,0 +1,7 @@
+# The namespace of the whole HW3 stack. Apply it on its own first
+# (kubectl apply -f k8s/namespace.yaml), because the Secrets go in it before
+# the rest of the stack is applied.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: isso

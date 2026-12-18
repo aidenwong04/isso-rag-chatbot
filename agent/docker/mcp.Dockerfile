@@ -5,9 +5,9 @@
 # Same pattern as agent.Dockerfile: code copied path by path, so the labels,
 # old runs and the .env key file stay out. The prepared inputs come from the
 # input PVC at /inputs (read-only), the packets go to the volume at /work, and
-# the readiness marker /tmp/ready to an emptyDir, so each new Pod verifies
-# its inputs again before it is ready. The server listens on 0.0.0.0:8000,
-# MCP at /mcp.
+# scratch files to an emptyDir at /tmp. Each new Pod verifies its inputs
+# before it opens the port, so the TCP readiness probe means verified. The
+# server listens on 0.0.0.0:8000, MCP at /mcp.
 #
 # tini is PID 1, so a SIGTERM from a Pod delete reaches the server and a
 # crash ends the container.

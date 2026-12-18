@@ -24,8 +24,8 @@ because the host and staff call them directly.
 
 At startup, before serving, main() creates the Backend, which verifies the
 prepared inputs against manifest.json. On failure the server exits 1 with the
-reason on stderr. On success it writes the readiness marker /tmp/ready (an
-emptyDir in the cluster, so each new Pod must verify again before it is ready).
+reason on stderr. Only on success does it open the port, so the Pod's TCP
+readiness probe on the port also means the inputs passed verification.
 
 Open design questions:
   - Which parts of a Backend result does the model see as tool content?
@@ -321,8 +321,8 @@ def main() -> None:
     if _backend.verification_error:
         sys.exit(_backend.verification_error)
 
-    Path("/tmp/ready").touch()  # the readiness probe checks this file
-
+    # The port opens only here, after verification: the TCP readiness probe
+    # passes only for a server whose inputs match the manifest.
     mcp.run("streamable-http", host=args.host, port=args.port)
 
 

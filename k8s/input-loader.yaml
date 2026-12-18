@@ -1,0 +1,43 @@
+# A helper Pod that mounts the input claim writable, so the README can copy
+# the frozen prepared inputs onto it with kubectl cp, then write the marker
+# /inputs/.loaded that the MCP server's init container waits for. Not part of
+# the main apply; delete it after the copy. Every other Pod mounts /inputs
+# read-only.
+#
+#   kubectl apply -f k8s/input-loader.yaml
+#   kubectl -n isso wait --for=condition=Ready pod/input-loader --timeout=120s
+#   kubectl -n isso cp agent/prepared/. input-loader:/inputs/
+#   kubectl -n isso exec input-loader -- touch /inputs/.loaded
+#   kubectl -n isso delete pod input-loader
+apiVersion: v1
+kind: Pod
+metadata:
+  name: input-loader
+  namespace: isso
+  labels:
+    app: input-loader
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001        # the same user as the MCP server and the agent
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: loader
+      image: busybox:1.37   # has tar, which kubectl cp needs
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: inputs
+          mountPath: /inputs
+  volumes:
+    - name: inputs
+      persistentVolumeClaim:
+        claimName: inputs

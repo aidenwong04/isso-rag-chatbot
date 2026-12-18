@@ -1,0 +1,116 @@
+# The MCP server: a Deployment of one Pod behind the Service "mcp", so the
+# agent reaches it at http://mcp:8000/mcp ([mcp] url). After a delete of the
+# MCP Pod, the Deployment makes a new one; the host then calls set_alert and
+# restore_packets again and retries the tool call.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+  labels:
+    app: mcp-server
+spec:
+  selector:
+    app: mcp-server
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+  labels:
+    app: mcp-server
+spec:
+  # One Pod only, and Recreate rather than a rolling update: the server keeps
+  # each host session's state (current item, packets) in memory, so two Pods
+  # behind the Service would each see part of a session.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mcp-server
+  template:
+    metadata:
+      labels:
+        app: mcp-server     # the Service and the agent NetworkPolicy select this label
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001    # the image's USER
+        runAsGroup: 10001
+        fsGroup: 10001      # group of the mounted volumes, so /work is writable
+        seccompProfile:
+          type: RuntimeDefault
+      # Wait for the inputs: the loader step of the README copies them onto
+      # the input claim and writes /inputs/.loaded last. Without this wait
+      # the server would fail its verification and crash-loop, with a
+      # backoff of up to 5 minutes, until the copy ends.
+      initContainers:
+        - name: wait-for-inputs
+          image: isso-hw3-mcp:latest
+          imagePullPolicy: Never
+          command: ["sh", "-c", "until [ -f /inputs/.loaded ]; do echo waiting for /inputs/.loaded; sleep 2; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: inputs
+              mountPath: /inputs
+              readOnly: true
+      containers:
+        - name: mcp
+          image: isso-hw3-mcp:latest
+          # The image comes from kind load docker-image, never a registry.
+          imagePullPolicy: Never
+          # The image's CMD: --prepared-dir /inputs --runs-dir /work/runs
+          # --host 0.0.0.0 --port 8000.
+          ports:
+            - name: http
+              containerPort: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: inputs
+              mountPath: /inputs
+              readOnly: true
+            - name: work
+              mountPath: /work      # the packets, /work/runs/<run_id>/evidence/
+            - name: tmp
+              mountPath: /tmp       # scratch; HOME=/tmp in the image
+          # The port opens only after the inputs pass verification against
+          # the manifest, so an open port means ready.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: inputs
+          persistentVolumeClaim:
+            claimName: inputs
+            readOnly: true
+        - name: work
+          persistentVolumeClaim:
+            claimName: work
+        - name: tmp
+          emptyDir: {}

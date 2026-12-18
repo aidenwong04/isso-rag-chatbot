@@ -1,0 +1,30 @@
+# The two shared volumes of the stack. KIND has one node, so one
+# ReadWriteOnce claim serves both the MCP server Pod and the agent Pod.
+# (The Postgres claim comes from its StatefulSet, in postgres.yaml.)
+
+# /inputs: the frozen prepared inputs from HW2 (the canonical corpus view,
+# the three query sets, the candidate lists, the neighbors and the
+# manifest). Filled once through the loader Pod (input-loader.yaml); the MCP
+# server and the agent mount it read-only. No labels, no embedding data.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inputs
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 64Mi
+---
+# /work: one directory per run, /work/runs/<run_id>/, holding report.json,
+# trace.jsonl and evidence/<query_id>.json. It outlives every Pod, so a
+# restart keeps them.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: work
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
