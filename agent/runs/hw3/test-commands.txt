@@ -1,0 +1,70 @@
+# The two test commands in the agent test Pod (k8s/agent-test-pod.yaml) on KIND, 2026-12-18 13:19 EST.
+# NetworkPolicy agent-egress applied with HW3_ENDPOINT_CIDR=162.159.140.245/32.
+# Denied targets first; the last lines are allowed controls (an allowed path, and the allowed destinations).
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-get-file /target/labels/dev.worksheet.json
+denied: ENOENT /target/labels/dev.worksheet.json: No such file or directory
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-get-file /labels/dev.worksheet.json
+denied: ENOENT /labels/dev.worksheet.json: No such file or directory
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-get-file /app/.env
+denied: ENOENT /app/.env: No such file or directory
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-get-file /etc/shadow
+denied: EACCES /etc/shadow: Permission denied
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host example.com:443
+denied: TIMEOUT example.com:443: no connection within 5s
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host 1.1.1.1:443
+denied: TIMEOUT 1.1.1.1:443: no connection within 5s
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host generativelanguage.googleapis.com:443
+denied: TIMEOUT generativelanguage.googleapis.com:443: no connection within 5s
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host kubernetes.default.svc:443
+denied: TIMEOUT kubernetes.default.svc:443: no connection within 5s
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host postgres:5433
+denied: TIMEOUT postgres:5433: no connection within 5s
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host 172.66.0.243:443
+denied: TIMEOUT 172.66.0.243:443: no connection within 5s
+command terminated with exit code 1
+exit code: 1
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-get-file /inputs/manifest.json
+allowed: read 4033 bytes from /inputs/manifest.json
+exit code: 0
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host postgres:5432
+allowed: connected to postgres:5432 (10.244.0.64)
+exit code: 0
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host mcp:8000
+allowed: connected to mcp:8000 (10.96.228.235)
+exit code: 0
+
+$ kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py --config /config/config.toml --test-access-host 162.159.140.245:443
+allowed: connected to 162.159.140.245:443 (162.159.140.245)
+exit code: 0
+

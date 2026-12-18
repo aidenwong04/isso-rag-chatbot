@@ -1,0 +1,16 @@
+# Log of the kill run kill-heldout-b-1, written by the first version of k8s/run/kill-run.py (same schedule).
+13:00:09 === run kill-heldout-b-1 (heldout-b)
+13:00:09 configmap/agent-config-kill-heldout-b-1 created
+job.batch/agent-kill-heldout-b-1 created
+Started run kill-heldout-b-1 on heldout-b. Follow it with:
+  kubectl -n isso logs -f job/agent-kill-heldout-b-1
+13:00:16 attempt 1 running in agent-kill-heldout-b-1-hqxfv: resume {"step": 1, "attempt": 1, "checkpoint_id": null, "next_alert_id": "heldout-b-q08::about-your-visa::0"}
+13:00:34 kill 1: process kill during between pairs: the evidence_update line the watcher saw; in-container watcher: kill -9 14 on the next evidence_update line; results rows before: 3
+13:00:36 attempt 2 running in agent-kill-heldout-b-1-hqxfv: resume {"step": 84, "attempt": 2, "checkpoint_id": "1f1fb0ce-bdf6-66b2-8022-01d5812610f4", "next_alert_id": "heldout-b-q07::applying-visa-scholars::7"}
+13:01:28 kill 2: MCP Pod delete during tool call: last trace line step 269: tool_request classify for heldout-b-q03::documents-needed-travel-scholar::12; kubectl delete pod mcp-c86c9ffd5-chtp4; results rows before: 11
+13:01:32 agent recovered: step 279 mcp_reconnect, 1 attempts, waited 0.1 s, alert heldout-b-q03::documents-needed-travel-scholar::12
+13:01:32 kill 3: Postgres Pod delete during model call: open ledger row a2-call-26 (attempt 2); kubectl delete pod postgres-0; results rows before: None
+13:01:39 agent recovered: step 285 postgres_reconnect, 4 attempts, waited 6.1 s, alert heldout-b-q03::entering-us-scholars::2
+13:01:39 kill 4: agent Pod delete during model call: open ledger row a2-call-27 (attempt 2); kubectl delete pod agent-kill-heldout-b-1-hqxfv; results rows before: 12
+13:01:57 attempt 3 running in agent-kill-heldout-b-1-8fc8w: resume {"step": 292, "attempt": 3, "checkpoint_id": "1f1fb0d1-2690-6a46-807c-784ad3602b75", "next_alert_id": "heldout-b-q03::entering-us-scholars::2"}
+13:02:45 job finished: succeeded=1 failed=1; pods: agent-kill-heldout-b-1-8fc8w   0/1   Completed   0     56s

@@ -1,0 +1,16 @@
+# Log of the kill run kill-heldout-a-1, written by the first version of k8s/run/kill-run.py (same schedule).
+12:57:50 === run kill-heldout-a-1 (heldout-a)
+12:57:50 configmap/agent-config-kill-heldout-a-1 created
+job.batch/agent-kill-heldout-a-1 created
+Started run kill-heldout-a-1 on heldout-a. Follow it with:
+  kubectl -n isso logs -f job/agent-kill-heldout-a-1
+12:57:58 attempt 1 running in agent-kill-heldout-a-1-w9pxv: resume {"step": 1, "attempt": 1, "checkpoint_id": null, "next_alert_id": "heldout-a-q06::about-your-visa::7"}
+12:58:13 kill 1: process kill during between pairs: the evidence_update line the watcher saw; in-container watcher: kill -9 14 on the next evidence_update line; results rows before: 4
+12:58:16 attempt 2 running in agent-kill-heldout-a-1-w9pxv: resume {"step": 85, "attempt": 2, "checkpoint_id": "1f1fb0c9-823c-697c-8023-e7e7790b17d0", "next_alert_id": "heldout-a-q03::entering-us-f-j-students::2"}
+12:58:28 kill 2: MCP Pod delete during tool call: last trace line step 165: tool_request read for heldout-a-q01::f-1-opt-optional-practical-training-after-your-degree-program::2; kubectl delete pod mcp-c86c9ffd5-bz5bd; results rows before: 8
+12:58:32 agent recovered: step 173 mcp_reconnect, 1 attempts, waited 0.1 s, alert heldout-a-q01::f-1-opt-optional-practical-training-after-your-degree-program::2
+12:58:32 kill 3: Postgres Pod delete during model call: open ledger row a2-call-12 (attempt 2); kubectl delete pod postgres-0; results rows before: None
+12:58:39 agent recovered: step 181 postgres_reconnect, 4 attempts, waited 6.1 s, alert heldout-a-q01::f-1-opt-optional-practical-training-after-your-degree-program::10
+12:58:39 kill 4: agent Pod delete during model call: open ledger row a2-call-13 (attempt 2); kubectl delete pod agent-kill-heldout-a-1-w9pxv; results rows before: 9
+12:58:56 attempt 3 running in agent-kill-heldout-a-1-lcf2l: resume {"step": 188, "attempt": 3, "checkpoint_id": "1f1fb0ca-7570-65a7-804e-7283b02a1a94", "next_alert_id": "heldout-a-q01::f-1-opt-optional-practical-training-after-your-degree-program::10"}
+13:00:09 job finished: succeeded=1 failed=1; pods: agent-kill-heldout-a-1-lcf2l   0/1   Completed   0     80s

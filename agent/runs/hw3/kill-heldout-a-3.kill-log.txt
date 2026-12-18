@@ -1,0 +1,11 @@
+13:17:08 === run kill-heldout-a-3 (heldout-a)
+13:17:17 attempt 1 running: resume {"step": 1, "attempt": 1, "checkpoint_id": null, "next_alert_id": "heldout-a-q06::about-your-visa::7"}
+13:17:34 kill 1: process kill between pairs: kill -9 14 in agent-kill-heldout-a-3-7w8xp by an in-container watcher, on the next evidence_update line; 3 results rows before
+13:17:36 attempt 2 running: resume {"step": 84, "attempt": 2, "checkpoint_id": "1f1fb0f4-bdb7-6f62-8022-e2fdfabdca15", "next_alert_id": "heldout-a-q03::documents-needed-travel-student::5"}
+13:17:37 kill 2: MCP Pod delete during a tool call: trace line written, step 97: tool_request read for heldout-a-q03::entering-us-f-j-students::2; kubectl delete pod mcp-c86c9ffd5-97wkb; 4 results rows before
+13:17:42 agent recovered: step 105 mcp_reconnect, 1 reconnect attempts, waited 0.0 s, during heldout-a-q03::entering-us-f-j-students::2
+13:17:42 kill 3: Postgres Pod delete during a model call: open ledger row a2-call-4 in attempt 2; kubectl delete pod postgres-0; 5 results rows before
+13:17:48 agent recovered: step 119 postgres_reconnect, 3 reconnect attempts, waited 4.1 s, during heldout-a-q04::entering-us-f-j-students::15
+13:17:48 kill 4: agent Pod delete during a model call: open ledger row a2-call-5 in attempt 2; kubectl delete pod agent-kill-heldout-a-3-7w8xp; 6 results rows before
+13:18:06 attempt 3 running: resume {"step": 131, "attempt": 3, "checkpoint_id": "1f1fb0f5-4434-6104-8033-44d488cec40a", "next_alert_id": "heldout-a-q01::f-1-cpt-curricular-practical-training::13"}
+13:19:28 job complete: succeeded=1 failed=1

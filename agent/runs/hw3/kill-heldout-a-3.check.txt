@@ -1,0 +1,45 @@
+run kill-heldout-a-3, query set heldout-a, 24 pairs
+--- schemas
+PASS report.json validates
+PASS all 515 trace events validate
+PASS all 127 ledger rows validate
+--- 1. the run ID is the same before and after each kill
+PASS report run_id kill-heldout-a-3 names the run folder
+PASS every trace event has the run ID
+PASS every ledger row has the run ID
+--- 2. len(alerts) equals the pair count
+PASS len(alerts) = 24 = scan.alert_count = the frozen candidate count
+PASS rows keep the order of the frozen candidate list
+--- 3. no alert_id twice in the results table or the report
+PASS results table: 24 rows, 24 distinct alert_ids
+PASS report alert_ids are unique
+--- 4. the ledger continues from its rows before each kill
+PASS ledger rows of attempts [1, 2, 3], one per resume event (3)
+PASS ledger ts never goes down
+PASS the export holds all 127 Postgres rows of the run
+PASS every call_finished row has its call_started row
+     open rows, possible charges with no record: [('a2-call-5', 'attempt 2')]
+PASS finished usage 114115 = report used_tokens
+PASS each of the 63 finished calls has one model_call event, and no open row has one
+PASS each model_call event has its ledger row's usage
+--- 5. the trace shows each restart, the checkpoint it loaded and its first pair
+PASS invariant 2: steps 1 to 515, contiguous across attempts
+PASS invariant 3: one terminal event, the last line (completed)
+PASS invariant 7: the first event is resume; attempts 1 to 3
+PASS attempt 1 loaded no checkpoint, every later attempt loaded one
+     attempt 1 (step 1): checkpoint None, next pair heldout-a-q06::about-your-visa::7
+PASS attempt 1 works its next pair first
+     attempt 2 (step 84): checkpoint 1f1fb0f4-bdb7-6f62-8022-e2fdfabdca15, next pair heldout-a-q03::documents-needed-travel-student::5; the attempt before ended at step 83, state_change evidence_update of heldout-a-q03::documents-needed-travel-student::5
+PASS attempt 2 works its next pair first
+     attempt 3 (step 131): checkpoint 1f1fb0f5-4434-6104-8033-44d488cec40a, next pair heldout-a-q01::f-1-cpt-curricular-practical-training::13; the attempt before ended at step 130, routing model of heldout-a-q01::f-1-cpt-curricular-practical-training::13
+PASS attempt 3 works its next pair first
+PASS invariant 6: each tool_request is followed by its tool_result, or by a resume after a kill
+PASS invariant 5: each pair's last classify and evidence_update events match its row
+     pairs whose evidence_update was repeated after a kill: ['heldout-a-q03::documents-needed-travel-student::5']
+     reconnects (step, kind, attempts, waited s): [(105, 'mcp_reconnect', 1, 0.0), (119, 'postgres_reconnect', 3, 4.1)]
+--- the packets equal the accepted updates (section 4.4)
+PASS each of the 8 packet files holds its own query
+PASS packet items (12) = accepted updates in the report (12)
+PASS Postgres packet state (12) = accepted updates
+PASS each packet item equals its Postgres record
+=== ALL PASS

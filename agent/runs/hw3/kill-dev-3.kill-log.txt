@@ -1,0 +1,16 @@
+# Log of the kill run kill-dev-3, written by the first version of k8s/run/kill-run.py (same schedule).
+12:46:23 === run kill-dev-3 (dev)
+12:46:23 configmap/agent-config-kill-dev-3 created
+job.batch/agent-kill-dev-3 created
+Started run kill-dev-3 on dev. Follow it with:
+  kubectl -n isso logs -f job/agent-kill-dev-3
+12:46:30 attempt 1 running in agent-kill-dev-3-2g5cm: resume {"step": 1, "attempt": 1, "checkpoint_id": null, "next_alert_id": "dev-q07::about-your-visa::7"}
+12:46:53 kill 1: process kill during between pairs: the evidence_update line the watcher saw; in-container watcher: kill -9 14 on the next evidence_update line; results rows before: 4
+12:46:55 attempt 2 running in agent-kill-dev-3-2g5cm: resume {"step": 103, "attempt": 2, "checkpoint_id": "1f1fb0b0-2dd5-6b8a-802c-1ed91fea620e", "next_alert_id": "dev-q05::campus-work-f-and-j-students::0"}
+12:47:03 kill 2: MCP Pod delete during tool call: last trace line step 140: tool_request write_evidence for dev-q05::campus-work-f-and-j-students::1; kubectl delete pod mcp-c86c9ffd5-4fjwt; results rows before: 6
+12:47:34 agent recovered: step 151 mcp_reconnect, 1 attempts, waited 0.1 s, alert dev-q05::campus-work-f-and-j-students::7
+12:47:35 kill 3: Postgres Pod delete during model call: open ledger row a2-call-7 (attempt 2); kubectl delete pod postgres-0; results rows before: None
+12:47:40 agent recovered: step 154 postgres_reconnect, 3 attempts, waited 4.1 s, alert dev-q05::campus-work-f-and-j-students::7
+12:47:41 kill 4: agent Pod delete during model call: open ledger row a2-call-8 (attempt 2); kubectl delete pod agent-kill-dev-3-2g5cm; results rows before: 6
+12:48:00 attempt 3 running in agent-kill-dev-3-svnlc: resume {"step": 163, "attempt": 3, "checkpoint_id": "1f1fb0b1-eb65-623a-8045-80755300518a", "next_alert_id": "dev-q05::campus-work-f-and-j-students::7"}
+12:49:51 job finished: succeeded=1 failed=1; pods: agent-kill-dev-3-svnlc   0/1   Completed   0     2m
