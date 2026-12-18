@@ -1,0 +1,65 @@
+# The egress policy of the agent: the Pods of every agent Job and the agent
+# test Pod (both labeled app: agent) may open connections only to the MCP
+# server, Postgres, CoreDNS, and the model endpoint. All other egress is
+# denied, including the embedding service of HW1: HW3 uses the frozen
+# candidates, so no embedding request occurs during a run.
+#
+# The model endpoint rule lists each IPv4 address of the host in
+# model.base_url, resolved on the network where KIND runs, as a /32. If the
+# addresses change, refresh them and apply again:
+#
+#   k8s/refresh-endpoint-ips.sh && kubectl apply -k k8s/
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: agent
+  policyTypes: [Egress]
+  egress:
+    # The MCP server, on the port it listens on.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mcp-server
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Postgres, for the init container's pg_isready and for the agent.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    # CoreDNS, to resolve the Service names and the endpoint host. The
+    # namespace and the Pod label sit in the same peer entry, so both must
+    # match.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The model endpoint. Written by k8s/refresh-endpoint-ips.sh from
+    # model.base_url in configs/hw3/dev.toml; edit through the script.
+    # BEGIN endpoint (generated)
+    # api.openai.com:443, resolved on 2026-12-18 from the KIND node.
+    - to:
+        - ipBlock:
+            cidr: 162.159.140.245/32
+        - ipBlock:
+            cidr: 172.66.0.243/32
+      ports:
+        - protocol: TCP
+          port: 443
+    # END endpoint (generated)

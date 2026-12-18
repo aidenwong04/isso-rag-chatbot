@@ -1,0 +1,96 @@
+# The agent test Pod: where staff run the two test commands (brief section
+# "Test commands"). A finished Job has no container to exec into, so this Pod
+# stays up and runs nothing of its own; each test is one kubectl exec:
+#
+#   kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py \
+#       --config /config/config.toml --test-get-file <path>
+#   kubectl -n isso exec agent-test -- python /app/agent/src/hw3/cli.py \
+#       --config /config/config.toml --test-access-host <host:port>
+#
+# Each prints one "denied:" or "allowed:" line and exits 1 or 0.
+#
+# It has the agent Job Pod's image, labels (so the same NetworkPolicy selects
+# it), securityContext and volumes, and starts behind the same egress-policy
+# gate. Its config is a ConfigMap of configs/hw3/dev.toml, made before the
+# apply:
+#
+#   kubectl -n isso create configmap agent-test-config \
+#       --from-file=config.toml=configs/hw3/dev.toml
+#   kubectl apply -f k8s/agent-test-pod.yaml
+#
+# The test commands only validate the config; they read no Secret and make no
+# model, Postgres or MCP call. So, unlike the Job Pod, this Pod gets neither
+# the model key nor the Postgres password: a long-lived Pod holds no secret.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: agent-test
+  namespace: isso
+  labels:
+    app: agent              # the agent NetworkPolicy selects this label
+  annotations:
+    # kubectl exec picks this container without being told (-c agent).
+    kubectl.kubernetes.io/default-container: agent
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001        # the image's USER
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    # The same gate as the Job Pod (agent/src/hw3/egress_gate.py): a test run
+    # in the first second of a new Pod would otherwise meet open egress.
+    - name: wait-for-egress-policy
+      image: isso-hw3-agent:latest
+      imagePullPolicy: Never
+      command: ["python", "/app/agent/src/hw3/egress_gate.py"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+  containers:
+    - name: agent
+      image: isso-hw3-agent:latest
+      imagePullPolicy: Never
+      # tini stays PID 1, as in the Job Pod; it idles until the Pod is deleted
+      # and passes the SIGTERM of the delete to sleep.
+      command: ["/usr/bin/tini", "--", "sleep", "infinity"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: inputs
+          mountPath: /inputs
+          readOnly: true
+        - name: work
+          mountPath: /work
+        - name: tmp
+          mountPath: /tmp
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+  volumes:
+    - name: config
+      configMap:
+        name: agent-test-config
+    - name: inputs
+      persistentVolumeClaim:
+        claimName: inputs
+        readOnly: true
+    - name: work
+      persistentVolumeClaim:
+        claimName: work
+    - name: tmp
+      emptyDir: {}

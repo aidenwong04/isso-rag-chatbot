@@ -23,6 +23,9 @@ spec:
       labels:
         app: agent          # the agent NetworkPolicy selects this label
         run-id: RUN_ID
+      annotations:
+        # kubectl exec (the staff kill -9) picks this container without -c.
+        kubectl.kubernetes.io/default-container: agent
     spec:
       restartPolicy: OnFailure
       securityContext:
@@ -32,10 +35,24 @@ spec:
         fsGroup: 10001      # group of the mounted volumes, so /work is writable
         seccompProfile:
           type: RuntimeDefault
-      # Wait for Postgres: a readiness probe on Postgres does not delay this
-      # Pod, so pg_isready runs here until the server takes connections over
-      # TCP at the Service name, as the agent will connect.
       initContainers:
+        # Wait until the egress policy holds for this Pod: the CNI applies it
+        # to a new Pod's address only after the Pod starts, so without this
+        # the first fraction of a second of egress is open. egress_gate.py
+        # gives the proof it waits for; with no policy it fails after 60 s
+        # and the agent never runs unprotected.
+        - name: wait-for-egress-policy
+          image: isso-hw3-agent:latest
+          imagePullPolicy: Never
+          command: ["python", "/app/agent/src/hw3/egress_gate.py"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+        # Wait for Postgres: a readiness probe on Postgres does not delay this
+        # Pod, so pg_isready runs here until the server takes connections over
+        # TCP at the Service name, as the agent will connect.
         - name: wait-for-postgres
           image: postgres:17.12
           command: ["sh", "-c", "until pg_isready -h postgres -p 5432 -U agent -d hw3; do sleep 2; done"]
