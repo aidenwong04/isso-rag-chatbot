@@ -1,4 +1,6 @@
-# The main HW3 stack: kubectl apply -k k8s/
+# The main HW3 stack, applied through envsubst so the endpoint placeholder in
+# network-policy.yaml gets its address:
+#   kubectl kustomize k8s/ | envsubst '$HW3_ENDPOINT_CIDR' | kubectl apply -f -
 # The agent Job (k8s/run/agent-job.yaml) stays outside it: each run needs its
 # own run ID. So does the test Pod (k8s/agent-test-pod.yaml), applied after
 # its ConfigMap is made from configs/hw3/dev.toml.

@@ -4,11 +4,19 @@
 # denied, including the embedding service of HW1: HW3 uses the frozen
 # candidates, so no embedding request occurs during a run.
 #
-# The model endpoint rule lists each IPv4 address of the host in
-# model.base_url, resolved on the network where KIND runs, as a /32. If the
-# addresses change, refresh them and apply again:
+# The model endpoint rule holds no address: $HW3_ENDPOINT_CIDR is a
+# placeholder, filled in at apply time (staff announcement), because the
+# address depends on the network where the cluster runs. Resolve the host in
+# model.base_url inside the KIND node, pick one address, and apply through
+# envsubst:
 #
-#   k8s/refresh-endpoint-ips.sh && kubectl apply -k k8s/
+#   docker exec kind-control-plane getent ahostsv4 api.openai.com | awk '{print $1}' | sort -u
+#   export HW3_ENDPOINT_CIDR=<one of those addresses>/32
+#   kubectl kustomize k8s/ | envsubst '$HW3_ENDPOINT_CIDR' | kubectl apply -f -
+#
+# If the addresses change, repeat the three commands. A plain
+# `kubectl apply -k k8s/` leaves the placeholder in, and the API server
+# rejects the policy as an invalid CIDR.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -50,16 +58,14 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # The model endpoint. Written by k8s/refresh-endpoint-ips.sh from
-    # model.base_url in configs/hw3/dev.toml; edit through the script.
-    # BEGIN endpoint (generated)
-    # api.openai.com:443, resolved on 2026-12-18 from the KIND node.
+    # The model endpoint, at the one address in $HW3_ENDPOINT_CIDR. The host
+    # has more than one address, and the others stay blocked. The agent's
+    # AsyncOpenAI client connects through anyio, which races the addresses
+    # (happy eyeballs), so a blocked address first in the lookup costs no
+    # wait: measured on KIND at 0.2 to 0.5 s for each order. A synchronous
+    # client would instead wait out its connect timeout on the blocked one.
     - to:
-        - ipBlock:
-            cidr: 162.159.140.245/32
-        - ipBlock:
-            cidr: 172.66.0.243/32
+        - ipBlock: {cidr: $HW3_ENDPOINT_CIDR}
       ports:
         - protocol: TCP
           port: 443
-    # END endpoint (generated)

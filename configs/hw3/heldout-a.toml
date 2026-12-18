@@ -9,7 +9,7 @@ query_set = "heldout-a"
 
 [model]
 provider = "openai-compatible"
-base_url = "https://api.openai.com/v1"   # until the switch to the university endpoint
+base_url = "https://api.openai.com/v1"   # the HW1 and HW2 endpoint (staff announcement)
 name = "gpt-4.1-mini-2025-04-14"
 api_key_var = "LLM_API_KEY"              # set from the Secret model-api-key; never the key
 temperature = 0
