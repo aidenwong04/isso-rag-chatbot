@@ -14,7 +14,9 @@ and inside a run no alert_id appears twice. report.json is built from the
 results table, and restore_packets gets its items from packet_items.
 
 The Store shares the ledger's connection (autocommit, so the transaction
-blocks below are the only multi-statement writes). It keeps the run's settled
+blocks below are the only multi-statement writes) and its retry: each read
+and each settle runs through pg.Postgres.run. A settle repeated after its
+first try committed hits the results primary key, which counts as done. It keeps the run's settled
 items in memory too, loaded at each attempt, so the graph can check "is this
 item already settled?" without a query.
 """
@@ -51,16 +53,16 @@ async def create_tables(conn) -> None:
 class Store:
     """The run's results and packet state: settled items in memory, written through to Postgres."""
 
-    def __init__(self, conn, run_id: str):
-        self.conn = conn
+    def __init__(self, pg, run_id: str):
+        self.pg = pg
         self.run_id = run_id
         self.settled: dict[str, tuple[dict, dict]] = {}   # alert_id -> (row, evidence update)
 
     async def load(self) -> None:
         """Reads the run's settled items; called at the start of each attempt."""
-        cursor = await self.conn.execute(
+        rows = await self._query(
             "SELECT alert_id, row_data, evidence_update FROM results WHERE run_id = %s", (self.run_id,))
-        self.settled = {alert_id: (row, update) for alert_id, row, update in await cursor.fetchall()}
+        self.settled = {alert_id: (row, update) for alert_id, row, update in rows}
 
     async def settle(self, alert_id: str, row: dict, update: dict, item: dict | None = None) -> None:
         """
@@ -68,22 +70,32 @@ class Store:
         accepted, its packet item, in one transaction. item is the accepted
         packet item with its query_id ({query_id, chunk_id, quote, source, url}).
         """
-        async with self.conn.transaction():
-            await self.conn.execute(
-                "INSERT INTO results (run_id, alert_id, row_data, evidence_update) VALUES (%s, %s, %s, %s)",
-                (self.run_id, alert_id, Jsonb(row), Jsonb(update)))
-            if item is not None:
-                await self.conn.execute(
-                    "INSERT INTO packet_items (run_id, alert_id, query_id, chunk_id, quote, source, url) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (self.run_id, alert_id, item["query_id"], item["chunk_id"], item["quote"],
-                     item["source"], item["url"]))
+        async def write():
+            db = self.pg.db
+            async with db.transaction():
+                await db.execute(
+                    "INSERT INTO results (run_id, alert_id, row_data, evidence_update) VALUES (%s, %s, %s, %s)",
+                    (self.run_id, alert_id, Jsonb(row), Jsonb(update)))
+                if item is not None:
+                    await db.execute(
+                        "INSERT INTO packet_items (run_id, alert_id, query_id, chunk_id, quote, source, url) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                        (self.run_id, alert_id, item["query_id"], item["chunk_id"], item["quote"],
+                         item["source"], item["url"]))
+        await self.pg.run(write, insert=True)
         self.settled[alert_id] = (row, update)
 
     async def packet_items(self) -> list[dict]:
         """The run's accepted packet items in the order accepted: what restore_packets gets."""
-        cursor = await self.conn.execute(
+        rows = await self._query(
             "SELECT query_id, chunk_id, quote, source, url FROM packet_items WHERE run_id = %s ORDER BY seq",
             (self.run_id,))
         return [{"query_id": q, "chunk_id": c, "quote": quote, "source": s, "url": u}
-                for q, c, quote, s, u in await cursor.fetchall()]
+                for q, c, quote, s, u in rows]
+
+    async def _query(self, sql: str, params: tuple) -> list[tuple]:
+        """Runs one read and fetches its rows, both inside the retry."""
+        async def query():
+            cursor = await self.pg.db.execute(sql, params)
+            return await cursor.fetchall()
+        return await self.pg.run(query)

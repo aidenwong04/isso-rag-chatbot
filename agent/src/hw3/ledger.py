@@ -7,8 +7,11 @@ with no call_finished row is open: the provider may have charged it, but the
 budget never counts it. The table is append-only: rows are only ever inserted,
 never updated or deleted, and nothing resets it at startup.
 
-Every function takes a psycopg AsyncConnection opened with autocommit=True,
-so each single insert commits as soon as it runs. Values always go in as %s
+The functions take a psycopg AsyncConnection opened with autocommit=True,
+so each single insert commits as soon as it runs. The Ledger runs each one
+through pg.Postgres.run, which waits out a Postgres restart and repeats the
+operation; a repeated insert whose first try committed hits the primary key,
+and run(insert=True) counts that as done. Values always go in as %s
 parameters, never into the SQL text.
 """
 
@@ -82,8 +85,8 @@ class Ledger:
     leaves a charge the restored state never saw.
     """
 
-    def __init__(self, conn, run_id: str):
-        self.conn = conn
+    def __init__(self, pg, run_id: str):
+        self.pg = pg
         self.run_id = run_id
         self.attempt: int | None = None
         self.calls = 0
@@ -93,12 +96,12 @@ class Ledger:
         """Starts an attempt: its call counter at 0, and the charge so far read from Postgres."""
         self.attempt = attempt
         self.calls = 0
-        cursor = await self.conn.execute(
+        rows = await self._query(
             "SELECT coalesce(sum((usage->>'input')::bigint + (usage->>'output')::bigint), 0) "
             "FROM ledger WHERE run_id = %s AND status = 'call_finished'",
             (self.run_id,),
         )
-        self.charged = int((await cursor.fetchone())[0])
+        self.charged = int(rows[0][0])
 
     async def call_started(self, alert_id: str) -> str:
         """Commits a new call's call_started row and returns its call_id."""
@@ -106,19 +109,28 @@ class Ledger:
             raise RuntimeError("the ledger has no attempt: run() calls begin_attempt first")
         self.calls += 1
         call_id = f"a{self.attempt}-call-{self.calls}"
-        await record_call_started(self.conn, self.run_id, call_id, alert_id, self.attempt)
+        await self.pg.run(lambda: record_call_started(self.pg.db, self.run_id, call_id, alert_id, self.attempt),
+                          insert=True)
         return call_id
 
     async def call_finished(self, call_id: str, alert_id: str, usage: dict) -> None:
-        await record_call_finished(self.conn, self.run_id, call_id, alert_id, self.attempt, usage)
+        await self.pg.run(lambda: record_call_finished(self.pg.db, self.run_id, call_id, alert_id, self.attempt,
+                                                       usage),
+                          insert=True)
         self.charged += usage["input"] + usage["output"]
 
     async def finished_calls(self) -> list[tuple[str, str, dict]]:
         """(call_id, alert_id, usage) of every call_finished row of the run, in order."""
-        cursor = await self.conn.execute(
+        return await self._query(
             "SELECT call_id, alert_id, usage FROM ledger WHERE run_id = %s AND status = 'call_finished' ORDER BY ts",
             (self.run_id,))
-        return await cursor.fetchall()
+
+    async def _query(self, sql: str, params: tuple) -> list[tuple]:
+        """Runs one read and fetches its rows, both inside the retry."""
+        async def query():
+            cursor = await self.pg.db.execute(sql, params)
+            return await cursor.fetchall()
+        return await self.pg.run(query)
 
     async def export(self, path: Path) -> None:
         """
@@ -127,14 +139,14 @@ class Ledger:
         Postgres stays the ledger; the file is rewritten whole each time, via
         a temporary file, so a kill mid-export leaves the previous file.
         """
-        cursor = await self.conn.execute(
+        rows = await self._query(
             "SELECT call_id, run_id, alert_id, attempt, status, ts, usage FROM ledger "
             "WHERE run_id = %s ORDER BY ts, status DESC",
             (self.run_id,),
         )
         partial = Path(f"{path}.partial")
         with open(partial, "w", encoding="utf-8") as f:
-            for call_id, run_id, alert_id, attempt, status, ts, usage in await cursor.fetchall():
+            for call_id, run_id, alert_id, attempt, status, ts, usage in rows:
                 row = {"call_id": call_id, "run_id": run_id, "alert_id": alert_id,
                        "attempt": attempt, "status": status, "ts": ts}
                 if usage is not None:

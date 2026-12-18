@@ -102,6 +102,11 @@ async def run(app, context: RunContext) -> str:
         controller.link.on_reconnect = lambda attempts, waited: tracer.emit(
             "state_change", alert_id=controller.alert_id, node="mcp_reconnect",
             reconnect_attempts=attempts, waited_s=round(waited, 1), restored_phases=list(controller.phases))
+        # The same for Postgres: a restart is waited out inside the failed
+        # read or write (pg.py), and the trace records each reconnect.
+        context.ledger.pg.on_reconnect = lambda attempts, waited: tracer.emit(
+            "state_change", alert_id=controller.alert_id, node="postgres_reconnect",
+            reconnect_attempts=attempts, waited_s=round(waited, 1))
         tracer.emit("resume", attempt=tracer.attempts + 1,
                     checkpoint_id=None if new_run else snapshot.config["configurable"]["checkpoint_id"],
                     next_alert_id=None if finished else next_alert_id(state, candidates, context.store.settled))

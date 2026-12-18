@@ -37,12 +37,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-import psycopg
 from psycopg.conninfo import make_conninfo
 
 from graph import build_graph
 from mcp_link import MCPLink
+from pg import Postgres
 from ledger import Ledger, create_table as create_ledger_table
 from store import Store, create_tables as create_store_tables
 from agents import HOST_ONLY, MCPAgent
@@ -176,20 +175,21 @@ async def run_agent(input_dir: Path, output_dir: Path, config_path: Path,
             sys.exit(f"server {server_name!r} does not offer the host-only controls {sorted(missing)}")
         # The model sees every discovered tool except the host-only controls (brief line 147).
         agent = MCPAgent(link, server_name, listed)
-        # The checkpoints go to Postgres. setup() makes the checkpoint
-        # tables if they do not exist yet; it is safe at every start.
-        # The ledger has its own connection, so its writes never share a
-        # transaction with the saver's. autocommit: each insert commits
-        # at once. If Postgres goes away, the next write raises and the
-        # process exits; the restart reconnects.
-        async with AsyncPostgresSaver.from_conn_string(conninfo) as saver, \
-                await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as db:
-            await saver.setup()
-            await create_ledger_table(db)
-            await create_store_tables(db)
-            ledger = Ledger(db, config["run"]["id"])
-            store = Store(db, config["run"]["id"])
-            return await run(build_graph(saver), context_for(agent, ledger, store))
+        # The checkpoints, ledger, results and packet items go to Postgres
+        # (pg.py): two connections, the checkpoint saver's and the one the
+        # ledger and store share, so their writes never share a transaction.
+        # If Postgres restarts, every read and write waits for it and is
+        # repeated (up to pg.OUTAGE_LIMIT_SECONDS; then the process exits and
+        # the restart takes over). setup() and the CREATE ... IF NOT EXISTS
+        # statements make the tables if they do not exist yet; they are safe
+        # at every start.
+        async with Postgres(conninfo) as pg:
+            await pg.saver.setup()
+            await pg.run(lambda: create_ledger_table(pg.db))
+            await pg.run(lambda: create_store_tables(pg.db))
+            ledger = Ledger(pg, config["run"]["id"])
+            store = Store(pg, config["run"]["id"])
+            return await run(build_graph(pg.saver), context_for(agent, ledger, store))
 
 
 def main():

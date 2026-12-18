@@ -33,6 +33,7 @@ from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
+import psycopg
 from jsonschema import Draft202012Validator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,7 @@ sys.path.insert(0, str(REPO_ROOT / "agent" / "src" / "hw3"))
 import cli  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import mcp_link  # noqa: E402
+import pg as pg_module  # noqa: E402
 import store  # noqa: E402
 
 PREPARED_DEV = REPO_ROOT / "agent" / "prepared" / "dev"
@@ -211,8 +213,18 @@ def drop_checkpoints(run_id: str) -> None:
                 conn.execute(f"delete from {table} where run_id = %s", (run_id,))
 
 
+def terminate_agent_backends() -> None:
+    """Ends every other connection of the agent user, as a Postgres shutdown does (AdminShutdown)."""
+    with psycopg.connect(host="127.0.0.1", port=5432, dbname="hw3", user="agent",
+                         password=os.environ["PGPASSWORD"]) as conn:
+        conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                     "WHERE usename = 'agent' AND datname = 'hw3' AND pid <> pg_backend_pid()")
+
+
 def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: bool = False,
-             restart_server_at_call: int | None = None, crash_after_call_finished: int | None = None):
+             restart_server_at_call: int | None = None, crash_after_call_finished: int | None = None,
+             postgres_outage_at_call: int | None = None, outage_attempts: int = 0,
+             lose_reply_after_commit_at_call: int | None = None):
     """
     Starts an MCP server for this run, runs the host against it with a
     temporary config and a run ID of its own (so no test resumes another's
@@ -230,6 +242,15 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
     restart_server_at_call: at that model call, the MCP server is killed and a
     new one starts on the same port, as a new MCP Pod behind the same Service;
     the reply's tool call then reaches a server that knows nothing.
+
+    postgres_outage_at_call: at that model call, every agent connection to
+    Postgres is terminated, as a Postgres Pod delete does, and the next
+    outage_attempts reconnects fail, as while the new Pod starts. The
+    reply's call_finished write then meets the broken connection.
+
+    lose_reply_after_commit_at_call: that model call's call_finished insert
+    commits, then the connection breaks before the reply arrives, so the
+    host cannot tell whether it committed and writes it again.
     """
     run_id = f"test-{uuid.uuid4().hex[:12]}"
     runs = work / "runs"
@@ -264,6 +285,39 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
                                                         stderr=subprocess.STDOUT))
                 return response
             model.chat.completions.create = create_then_restart
+        patches = []
+        if postgres_outage_at_call is not None:
+            reply_before_outage = model.chat.completions.create
+            down = {"attempts": 0}
+            open_connections = pg_module.Postgres._open
+
+            async def create_then_outage(*args, **kwargs):
+                response = await reply_before_outage(*args, **kwargs)
+                if model.calls == postgres_outage_at_call:
+                    terminate_agent_backends()
+                    down["attempts"] = outage_attempts
+                return response
+
+            async def open_unless_down(self):
+                if down["attempts"]:
+                    down["attempts"] -= 1
+                    raise psycopg.OperationalError("simulated: the new Postgres Pod is not ready")
+                await open_connections(self)
+            model.chat.completions.create = create_then_outage
+            patches += [mock.patch.object(pg_module.Postgres, "_open", open_unless_down),
+                        mock.patch.object(pg_module, "RETRY_SECONDS", 0.05)]
+        if lose_reply_after_commit_at_call is not None:
+            record = ledger_module.record_call_finished
+            lost = {"done": False}
+
+            async def commit_then_lose_reply(conn, run_id, call_id, *args):
+                await record(conn, run_id, call_id, *args)
+                if call_id == f"a1-call-{lose_reply_after_commit_at_call}" and not lost["done"]:
+                    lost["done"] = True
+                    raise psycopg.OperationalError("simulated: connection lost before the reply")
+            patches.append(mock.patch.object(ledger_module, "record_call_finished", commit_then_lose_reply))
+        for patch in patches:
+            patch.start()
         if crash_after_call_finished is not None:
             finish = ledger_module.Ledger.call_finished
 
@@ -292,7 +346,11 @@ def run_host(work: Path, budget: dict | None = None, crash_after_first_accept: b
                 except BaseException as e:
                     if not any(isinstance(x, SimulatedKill) for x in leaves(e)):
                         raise
-        status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=model))
+        try:
+            status = asyncio.run(cli.run_agent(PREPARED_DEV, output, config, model_client=model))
+        finally:
+            for patch in patches:
+                patch.stop()
     finally:
         for server in servers:
             stop_server(server)
@@ -535,6 +593,143 @@ class EndedSessions(unittest.TestCase):
         import mcp_server
         mcp_server.mcp.streamable_http_app()
         self.assertIsInstance(mcp_server.mcp.session_manager._server_instances, dict)
+
+
+async def enter_postgres(conninfo: str) -> None:
+    """Opens a Postgres holder (inside the loop, as the saver needs) and closes it again."""
+    async with pg_module.Postgres(conninfo):
+        pass
+
+
+@NEEDS_POSTGRES
+class PostgresRestart(unittest.TestCase):
+    """The Postgres Pod is deleted mid-run: the failed write waits for Postgres and runs again."""
+
+    def test_run_waits_out_the_outage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, report, trace, ledger, _ = run_host(Path(tmp), postgres_outage_at_call=12, outage_attempts=3)
+        self.assertEqual(status, "completed")
+        # Waited out in the same process: one attempt, no repeated model call.
+        self.assertEqual([e["attempt"] for e in trace if e["kind"] == "resume"], [1])
+        reconnects = [e for e in trace if e.get("node") == "postgres_reconnect"]
+        self.assertEqual([e["reconnect_attempts"] for e in reconnects], [4])
+        finished = {r["call_id"] for r in ledger if r["status"] == "call_finished"}
+        self.assertEqual({r["call_id"] for r in ledger}, finished, "a model call was left open")
+        self.assertEqual(len(report["alerts"]), 30)
+        check_ledger(self, ledger, report, trace)
+
+    def test_write_that_committed_is_not_counted_twice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, report, trace, ledger, _ = run_host(Path(tmp), lose_reply_after_commit_at_call=7)
+        self.assertEqual(status, "completed")
+        self.assertEqual([r["status"] for r in ledger if r["call_id"] == "a1-call-7"],
+                         ["call_started", "call_finished"])
+        check_ledger(self, ledger, report, trace)   # the charge equals used_tokens: counted once
+
+    def test_outage_past_the_limit_ends_the_process(self):
+        closed = free_port()
+        conninfo = f"host=127.0.0.1 port={closed} dbname=hw3 user=agent password=x"
+        with mock.patch.object(pg_module, "OUTAGE_LIMIT_SECONDS", 0.5), \
+                mock.patch.object(pg_module, "RETRY_SECONDS", 0.1):
+            started = time.monotonic()
+            with self.assertRaises(pg_module.PostgresLost):
+                asyncio.run(enter_postgres(conninfo))
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_wrong_password_fails_at_once(self):
+        """A mistake that waiting cannot fix is not retried for two minutes."""
+        conninfo = "host=127.0.0.1 port=5432 dbname=hw3 user=agent password=wrong"
+        started = time.monotonic()
+        with self.assertRaises(psycopg.OperationalError) as caught:
+            asyncio.run(enter_postgres(conninfo))
+        self.assertNotIsInstance(caught.exception, pg_module.PostgresLost)
+        self.assertLess(time.monotonic() - started, 5.0)
+
+
+class RetrySemantics(unittest.TestCase):
+    """Postgres.run on its own, with no database: which errors repeat an operation."""
+
+    def run_op(self, operation, insert=False):
+        async def main():
+            pg = pg_module.Postgres("unused")   # the saver inside needs a running loop
+
+            async def reconnect(generation, first=False):
+                pg._generation += 1
+            pg._reconnect = reconnect
+            return await pg.run(operation, insert=insert)
+        return asyncio.run(main())
+
+    def failing_then(self, first_error, then):
+        calls = {"n": 0}
+
+        async def operation():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise first_error
+            return then()
+        return operation, calls
+
+    def test_unique_violation_on_a_repeat_means_committed(self):
+        op, calls = self.failing_then(psycopg.OperationalError("lost"),
+                                      lambda: (_ for _ in ()).throw(psycopg.errors.UniqueViolation("dup")))
+        self.assertIsNone(self.run_op(op, insert=True))
+        self.assertEqual(calls["n"], 2)
+
+    def test_unique_violation_on_the_first_try_is_a_bug(self):
+        async def op():
+            raise psycopg.errors.UniqueViolation("dup")
+        with self.assertRaises(psycopg.errors.UniqueViolation):
+            self.run_op(op, insert=True)
+
+    def test_unique_violation_is_not_success_for_other_operations(self):
+        op, _ = self.failing_then(psycopg.OperationalError("lost"),
+                                  lambda: (_ for _ in ()).throw(psycopg.errors.UniqueViolation("dup")))
+        with self.assertRaises(psycopg.errors.UniqueViolation):
+            self.run_op(op)
+
+    def test_lost_connection_repeats_the_operation(self):
+        op, calls = self.failing_then(psycopg.errors.AdminShutdown("terminating"), lambda: "rows")
+        self.assertEqual(self.run_op(op), "rows")
+        self.assertEqual(calls["n"], 2)
+
+    def test_which_connect_errors_are_waited_for(self):
+        at = 'connection to server at "127.0.0.1", port 5432 failed: '
+        for message, transient in [
+                (at + "Connection refused", True),
+                ("failed to resolve host 'postgres': [Errno 8] nodename nor servname provided", True),
+                (at + "FATAL:  the database system is starting up", True),
+                (at + "FATAL:  the database system is shutting down", True),
+                (at + "FATAL:  sorry, too many clients already", True),
+                (at + 'FATAL:  password authentication failed for user "agent"', False),
+                (at + 'FATAL:  database "hw3" does not exist', False)]:
+            self.assertIs(pg_module.is_transient(psycopg.OperationalError(message)), transient, message)
+
+    def test_persistent_server_errors_are_not_outages(self):
+        for error, transient in [(psycopg.errors.AdminShutdown("terminating"), True),
+                                 (psycopg.errors.CannotConnectNow("starting up"), True),
+                                 (psycopg.errors.TooManyConnections("full"), True),
+                                 (psycopg.errors.ConnectionFailure("lost"), True),
+                                 (psycopg.errors.QueryCanceled("statement timeout"), False),
+                                 (psycopg.errors.DiskFull("disk full"), False),
+                                 (psycopg.errors.OutOfMemory("out of memory"), False)]:
+            self.assertIs(pg_module.is_transient(error), transient, type(error).__name__)
+
+    def test_an_operation_that_keeps_failing_is_bounded(self):
+        """Each reconnect succeeds, the operation fails every time: PostgresLost at the limit."""
+        async def op():
+            await asyncio.sleep(0.05)
+            raise psycopg.errors.AdminShutdown("terminating")
+        with mock.patch.object(pg_module, "OUTAGE_LIMIT_SECONDS", 0.3):
+            started = time.monotonic()
+            with self.assertRaises(pg_module.PostgresLost):
+                self.run_op(op)
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_other_errors_raise_at_once(self):
+        op, calls = self.failing_then(psycopg.errors.UndefinedTable("no table"), lambda: "rows")
+        with self.assertRaises(psycopg.errors.UndefinedTable):
+            self.run_op(op)
+        self.assertEqual(calls["n"], 1)
 
 
 class SilentServer(unittest.TestCase):
